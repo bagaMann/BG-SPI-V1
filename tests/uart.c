@@ -1,0 +1,91 @@
+#include <assert.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <stdio.h>
+#include <stdarg.h>
+#include <string.h>
+#define HOST_TEST
+typedef uint8_t u8;
+typedef uint16_t u16;
+typedef uint32_t u32;
+static u32 ticks, reg_clk_en0, speed, selected, sent;
+static bool busy, parity;
+enum {GPIO_PB1=1, GPIO_PB7=7, GPIO_PC2=12, GPIO_PC3=13, AS_GPIO=0,
+      UART_TX_PC2=12, UART_TX_PB1=1, UART_RX_PC3=13, UART_RX_PB7=7,
+      FLD_DMA_CHN_UART_RX=1, FLD_DMA_CHN_UART_TX=2, FLD_CLK0_UART_EN=1};
+#define CLOCK_16M_SYS_TIMER_CLK_1MS 16000u
+#define clock_time() ticks
+#define clock_time_exceed(t,u) ((u32)(ticks-(t)) > (u)*16u)
+#define drv_disable_irq() 0
+#define drv_restore_irq(x) ((void)(x))
+#define gpio_set_output_en(x,v) ((void)(x))
+#define gpio_set_func(x,v) ((void)(x))
+#define dma_chn_irq_status_clr(x) ((void)(x))
+#define uart_is_parity_error() parity
+#define drv_uart_exceptionProcess() (parity=false)
+#define uart_tx_is_busy() busy
+static void drv_uart_pin_set(int t,int r) { selected=t; assert((t==1 && r==7)||(t==12 && r==13)); }
+static void drv_uart_init(u32 b,u8 *p,u16 n,void (*cb)(void)) {speed=b;assert(p && n==320 && cb);}
+static u8 uart_dma_send(u8 *p) {
+    assert(p[0]==9 || p[0]==10);
+    assert(p[9]==1 || p[9]==2 || p[9]==0x28);
+    assert(!p[1] && !p[2] && !p[3]);
+    sent++;
+    return 1;
+}
+#include "../src/log.c"
+static int emit(const char *fmt,...) {
+    char line[256]; va_list args;
+    va_start(args,fmt);
+    int n=vsnprintf(line,sizeof line,fmt,args);
+    va_end(args);
+    assert(n>=0 && n<256);
+    for(int i=0;i<n;i++)drv_putchar(line[i]);
+    return n;
+}
+#define printf emit
+#include "../src/mcu.c"
+#undef printf
+static void step(u32 ms,u32 cmd) {
+    ticks+=ms*16000;bg_sws_command=cmd;mcu_poll(1);bg_log_poll();
+}
+static void feed(u8 *p,u16 n) {
+    rx_dma[0]=n;
+    memcpy((void *)(rx_dma+1),p,n);rx_irq();
+}
+int main(void) {
+    ticks=UINT32_MAX-40000;
+    bg_log_init();mcu_init();
+    step(1,0xb6280000);step(1,0xb6040000);
+    assert(sent==0);
+    step(1,0xb6010000);
+    const u8 q[]={0x55,0xaa,2,0,1,1,0,0,3};
+    assert(sent==1 && !memcmp(tx+4,q,9));
+    step(10,0xb6010002); assert(sent==1);
+    step(1500,0); assert(bg_sws_result==0xe3010001);
+    step(1,0xb6010003); assert(selected==12 && speed==115200);
+    u8 f[256],data[246]="{\"p\":\"gt5al3bl\"}";
+    u16 n=tuya_encode(f,2,1,data,strlen((char*)data));
+    f[n-1]^=1;feed(f,n);step(4,0);assert(!product && !frames);
+    f[n-1]^=1;feed(f,6);step(1,0);feed(f+6,n-6);step(1,0);
+    assert(product && frames==1 && bg_sws_result==0x02010002);
+    step(1,0xb6280000); assert(sent==3 && tx[9]==0x28);
+    step(4,0);step(1500,0xb6020000); assert(sent==4 && tx[12]==1);
+    busy=true;step(105,0);busy=false;assert(bg_sws_result==0xe2000000);
+    feed(f,5); step(1,0);step(110,0);assert(!rx.used);
+    rx_dma[0]=0xffffffffu;rx_irq();parity=true;feed(f,n);
+    for(int i=0;i<6;i++)feed(f,255);
+    step(1,0);assert(faults>=3 && head==tail);
+    assert(!tuya_encode(f,1,1,data,247));
+    memset(data,0xff,sizeof data);
+    for(int i=0;i<10000;i++){
+        n=tuya_encode(f,i,6,data,sizeof data);
+        feed(f,n);
+        while(head!=tail)step(1,0);
+    }
+    assert(frames==10001 && sent==4 && dropped && bg_sws_mailbox.len==255);
+    for(int i=0;i<100;i++){bg_sws_mailbox.len=0;step(1,0);assert(bg_sws_mailbox.len<=253);}
+    assert(sws_log.tail==sws_log.head);
+    step(1,0xb6100000); assert(selected==1 && speed==9600 && sent==4);
+    printf("UART + SWS OK: %u valid frames, bounded overflow, DMA timeout, timer wrap and reader recovery\n",frames);
+}
