@@ -32,3 +32,13 @@ assert.equal(calls.at(-1)[2],'off');
 assert.equal(def.fromZigbee[1].convert(null,{data:{currentLevel:255}}),undefined);
 assert.deepEqual(def.fromZigbee[1].convert(null,{data:{currentLevel:127}}),{brightness:127});
 assert.deepEqual(def.fromZigbee[2].convert(null,{data:{colorMode:0,currentHue:85,currentSaturation:254}}),{color_mode:'hs',color:{hue:120,saturation:100}});
+const presets=k=>def.exposes[0].features.find(f=>f.property===k).presets;
+assert.deepEqual(presets('brightness').map(p=>p.value),[0,64,127,191,254]);
+assert.deepEqual(presets('color_temp').map(p=>p.value),[370,333,250,200,154]);
+for(const {value} of presets('color_temp')){
+    await set({color_temp:value});
+    assert.equal(calls.at(-1)[3].colortemp,value);
+}
+assert.deepEqual(read(0),{state:'OFF',brightness:0});
+assert.deepEqual(def.fromZigbee[1].convert(null,{data:{currentLevel:191}},null,null,{state:{state:'OFF'}}),{brightness:0});
+assert.deepEqual(def.fromZigbee[0].convert(null,{data:{onOff:1},endpoint:{getClusterAttributeValue:()=>191}}),{state:'ON',brightness:191});

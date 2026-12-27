@@ -151,6 +151,14 @@ bool bg_level_cmd(u8 cmd,const u8 *p,u16 len)
     if (!with && bg_onoff==0 && !(len==n+2 && (p[n]&p[n+1]&1))) return true;
     if (op==0 && !p[0] && with && (!le16(p+1) || active_mode>1 || bg_level==255)) return bg_switch(0);
     u8 b=motion.active && motion.setup ? motion.bank : active_mode;
+    /* Missing boot report: explicit nonzero MoveToLevelWithOnOff starts
+     * white. Do not overwrite a known scene, music or pending HS selection. */
+    if (b==255 && cmd==4 && p[0]) {
+        const u8 neutral[]={250,0,0,0};
+        printf("[LEVEL] mode unknown, selecting white 250 mired\r\n");
+        if (!bg_color_cmd(10,neutral,sizeof(neutral))) return false;
+        b=WHITE;
+    }
     if (b>1 || (b==COLOUR && !have_hsv && expect_dp!=61 && !(motion.active && motion.setup))) {
         printf("[LEVEL] select white or colour first\r\n"); return false;
     }

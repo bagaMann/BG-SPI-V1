@@ -65,9 +65,19 @@ static void test_levels(void) {
     const u8 half[]={127,0,0}, ct[]={250,0,0,0}, red[]={0,254,0,0};
     const u8 full[]={254,10,0}, down[]={1,50}, up[]={0,20,0,0}, zero[]={0,0,0};
     for(int i=1;i<=254;i++)assert(to_level(to_dp(i))==i);
-    assert(!bg_level_cmd(4,half,3) && !bg_color_cmd(6,red,2));
+    assert(!bg_color_cmd(6,red,2));
+    assert(!bg_level_cmd(1,down,2));
+    /* Reboot with no mode report, followed by confirmed OFF. */
+    bg_onoff=0;
+    assert(bg_level_cmd(4,half,3));
+    step(300,0);echo_level(1);assert(bg_onoff==1);
+    step(140,0);echo_level(2);
+    step(140,0);echo_level(4);
+    step(140,0);echo_level(3);
+    assert(bg_level==127 && active_mode==WHITE && bg_mired==250);
+    active_mode=bank[WHITE]=255;bg_mired=0xffff;bg_onoff=0;refresh_level();
     assert(!bg_level_cmd(1,down,1) && !bg_level_cmd(8,down,2));
-    step(300,0xb6300000);step(1,0);echo_level(2);
+    step(300,0xb6300000);step(1,0);echo_level(1);assert(bg_onoff==1);step(140,0);echo_level(2);
     step(140,0);echo_level(4);
     step(140,0);echo_level(3);
     assert(bg_mired==250 && bg_level==64 && bg_color_mode==2);

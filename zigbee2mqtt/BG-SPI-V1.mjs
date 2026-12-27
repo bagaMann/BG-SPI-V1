@@ -1,4 +1,4 @@
-// BG-SPI-V1 1.0.07. One light. No optimistic state from a successful UART write.
+// BG-SPI-V1 1.0.08. One light. No optimistic state from a successful UART write.
 const on = 'genOnOff', level = 'genLevelCtrl', color = 'lightingColorCtrl';
 const type = ['attributeReport','readResponse'];
 const valid = (v, min, max) => Number.isInteger(v) && v >= min && v <= max;
@@ -19,21 +19,27 @@ export default {
     ota: true,
     exposes: [{type:'light',features:[
         {type:'binary',name:'state',property:'state',access:7,value_on:'ON',value_off:'OFF',value_toggle:'TOGGLE'},
-        numeric('brightness',0,254),
-        {...numeric('color_temp',153,370),unit:'mired'},
+        {...numeric('brightness',0,254),value_step:1,
+            presets:[0,25,50,75,100].map(n=>({name:n+'%',value:Math.round(n*254/100),description:n+'%'}))},
+        {...numeric('color_temp',153,370),unit:'mired',value_step:1,
+            presets:[2700,3000,4000,5000,6500].map(k=>({name:k+'K',value:Math.round(1000000/k),description:k+' K'}))},
         {type:'composite',name:'color_hs',property:'color',access:7,features:[numeric('hue',0,360),numeric('saturation',0,100)]},
     ]}],
     fromZigbee: [{
         cluster:on,type,
         convert: (_model,msg) => {
             const v=msg.data.onOff;
-            if (v===1 || v===true) return {state:'ON'};
-            if (v===0 || v===false) return {state:'OFF'};
+            if (v===1 || v===true) {
+                const b=msg.endpoint?.getClusterAttributeValue?.(level,'currentLevel');
+                return valid(b,1,254) ? {state:'ON',brightness:b} : {state:'ON'};
+            }
+            if (v===0 || v===false) return {state:'OFF',brightness:0};
         },
     },{
         cluster:level,type,
-        convert: (_model,msg) => {
+        convert: (_model,msg,_publish,_options,meta) => {
             const v=msg.data.currentLevel;
+            if (meta?.state?.state==='OFF') return {brightness:0};
             if (valid(v,1,254)) return {brightness:v};
         },
     },{
