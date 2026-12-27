@@ -2,8 +2,12 @@
 
 #include "../common/comm_cfg.h"
 
+#undef CHIP_TYPE
+#define CHIP_TYPE TLSR_8258_1M
+#define FLASH_CAP_SIZE_1M 1
+
 #define APP_RELEASE 0x10
-#define APP_BUILD 0x01
+#define APP_BUILD 0x02
 #define STACK_RELEASE 0x30
 #define STACK_BUILD 0x01
 #define MANUFACTURER_CODE_TELINK 0x1141

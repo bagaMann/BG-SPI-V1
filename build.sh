@@ -25,6 +25,12 @@ trap 'rm -rf -- "$stage"' EXIT
 git --git-dir="$cache" archive "$revision" makefile make tl_zigbee_sdk tools \
     src/common/comm_cfg.h src/include/stack_cfg.h | tar -xf - -C "$stage"
 cp -a "$root/src/." "$stage/src/"
+cat >> "$stage/tl_zigbee_sdk/proj/drivers/drv_nv.c" <<'EOF'
+
+#if !FLASH_CAP_SIZE_1M || CHIP_TYPE != TLSR_8258_1M || NV_BASE_ADDRESS != 0x80000 || defined(NV_BASE_ADDRESS2)
+#error Wrong NV layout for BG-SPI-V1
+#endif
+EOF
 cp "$root/project.mk" "$stage/"
 cd "$stage"
 mkdir -p bin
@@ -67,6 +73,6 @@ if grep -Eq ' (drv_uart_tx_start|malloc|calloc|realloc)$' <<< "$symbols"; then
     exit 1
 fi
 mkdir -p "$root/bin"
-cp out/BG-SPI-V1.bin "$root/bin/BG-SPI-V1_1.0.01.bin"
-chmod 644 "$root/bin/BG-SPI-V1_1.0.01.bin"
-python3 "$root/tools/pack.py" "$root/bin/BG-SPI-V1_1.0.01.bin"
+cp out/BG-SPI-V1.bin "$root/bin/BG-SPI-V1_1.0.02.bin"
+chmod 644 "$root/bin/BG-SPI-V1_1.0.02.bin"
+python3 "$root/tools/pack.py" "$root/bin/BG-SPI-V1_1.0.02.bin"

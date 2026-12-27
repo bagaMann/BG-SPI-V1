@@ -4,6 +4,10 @@
 #include "ota.h"
 #include "spi_diag.h"
 
+#if CHIP_TYPE != TLSR_8258_1M || NV_BASE_ADDRESS != 0x80000 || FLASH_ADDR_OF_OTA_IMAGE != 0x40000 || FLASH_OTA_IMAGE_MAX_SIZE != 0x40000 || CFG_FACTORY_RST_CNT != 0xFC000
+#error Invalid ZT2S flash layout
+#endif
+
 #define ENDPOINT 1
 #define COUNT(a) (sizeof(a) / sizeof((a)[0]))
 #define READ ACCESS_CONTROL_READ
@@ -13,7 +17,7 @@ static u8 zcl_version = 3;
 static u8 application_version = APP_RELEASE;
 static u8 manufacturer[] = {8, 'b','a','g','a','M','a','n','n'};
 static u8 model[] = {9, 'B','G','-','S','P','I','-','V','1'};
-static u8 build_id[] = {6, '1','.','0','.','0','1'};
+static u8 build_id[] = {6, '1','.','0','.','0','2'};
 static u8 power_source = 1;
 static u16 basic_revision = 1;
 static u16 identify_revision = 1;
@@ -122,9 +126,14 @@ static void poll_join(u32 now)
 
 static void bdb_initialized(u8 status, u8 stored_network)
 {
+    addrExt_t ieee;
+    zb_getLocalExtAddr(ieee);
     commissioning_ready = true;
     printf("[NET] init=%02x stored=%d joined=%d\r\n",
            status, stored_network, zb_isDeviceJoinedNwk());
+    printf("[NET] nv=%05x factory=%d short=%04x ieee=%02x%02x%02x%02x%02x%02x%02x%02x\r\n",
+           NV_BASE_ADDRESS, zb_isDeviceFactoryNew(), zb_getLocalShortAddr(),
+           ieee[7], ieee[6], ieee[5], ieee[4], ieee[3], ieee[2], ieee[1], ieee[0]);
     join_pending = false;
 }
 
@@ -163,7 +172,7 @@ int main(void)
     drv_platform_init();
     os_init(false);
     bg_log_init();
-    printf("[BOOT] BG-SPI-V1 1.0.01 router ZT2S\r\n");
+    printf("[BOOT] BG-SPI-V1 1.0.02 router ZT2S\r\n");
     mcu_init();
 
     zb_init();
