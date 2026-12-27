@@ -27,7 +27,7 @@ enum {GPIO_PB1=1, GPIO_PB7=7, GPIO_PC2=12, GPIO_PC3=13, AS_GPIO=0,
 static void drv_uart_pin_set(int t,int r) { selected=t; assert((t==1 && r==7)||(t==12 && r==13)); }
 static void drv_uart_init(u32 b,u8 *p,u16 n,void (*cb)(void)) {speed=b;assert(p && n==320 && cb);}
 static u8 uart_dma_send(u8 *p) {
-    assert(p[0]==14 || p[0]==9 || p[0]==10);
+    assert(p[0]==24 || p[0]==17 || p[0]==14 || p[0]==9 || p[0]==10);
     assert(p[9]==4 || p[9]==1 || p[9]==2 || p[9]==0x28);
     assert(!p[1] && !p[2] && !p[3]);
     sent++;
@@ -52,6 +52,55 @@ static void step(u32 ms,u32 cmd) {
 static void feed(u8 *p,u16 n) {
     rx_dma[0]=n;
     memcpy((void *)(rx_dma+1),p,n);rx_irq();
+}
+static void echo_level(u8 id) {
+    u8 frame[64];
+    assert(expect_dp==id && pending==4 && tx[12]==id);
+    feed(frame,tuya_encode(frame,0x5555,5,tx+12,tx[0]-9));
+    step(60,0);
+    assert(!expect_dp && (!pending || tx[12]==1));
+}
+
+static void test_levels(void) {
+    const u8 half[]={127,0,0}, ct[]={250,0,0,0}, red[]={0,254,0,0};
+    const u8 full[]={254,10,0}, down[]={1,50}, up[]={0,20,0,0}, zero[]={0,0,0};
+    for(int i=1;i<=254;i++)assert(to_level(to_dp(i))==i);
+    assert(!bg_level_cmd(4,half,3) && !bg_color_cmd(6,red,2));
+    assert(!bg_level_cmd(1,down,1) && !bg_level_cmd(8,down,2));
+    step(300,0xb6300000);step(1,0);echo_level(2);
+    step(140,0);echo_level(4);
+    step(140,0);echo_level(3);
+    assert(bg_mired==250 && bg_level==64 && bg_color_mode==2);
+    assert(bg_level_cmd(4,half,3));step(140,0);
+    assert(bg_level==64);echo_level(3);assert(bg_level==127);
+    assert(bg_color_cmd(6,red,4));step(140,0);echo_level(2);
+    step(140,0);
+    const u8 immediate[]={64,0,0};
+    assert(bg_level_cmd(4,immediate,3)); /* second ZCL packet during first HSV write */
+    echo_level(61);
+    assert(bg_level==64 && bg_color_mode==0 && bg_hue==0 && bg_sat==254);
+    u8 old[9];memcpy(old,hsv,9);
+    assert(bg_level_cmd(0,full,3)); step(140,0);
+    for(int i=0;i<5;i++){step(i?140:200,0);echo_level(61);assert(!memcmp(hsv,old,9));}
+    assert(bg_level==254 && !bg_remaining && !motion.active);
+    assert(bg_level_cmd(5,down,2)); step(140,0);step(200,0);echo_level(61);
+    assert(bg_level==244 && bg_level_cmd(7,NULL,0));
+    u32 count=sent;step(1000,0); assert(sent==count && !bg_remaining);
+    assert(bg_level_cmd(2,up,4)); step(1,0);echo_level(61);assert(bg_level==254);
+    assert(bg_color_cmd(10,ct,4));step(140,0);echo_level(2);
+    step(140,0);echo_level(3);assert(bg_level==127 && bank[1]==254);
+    assert(bg_level_cmd(1,down,2));step(140,0);step(200,0);echo_level(3);
+    assert(bg_level_cmd(3,NULL,0) && bg_level==117);
+    assert(bg_level_cmd(6,up,4)); step(140,0);
+    assert(expect_dp==3 && !bg_switch(1)); step(1600,0);
+    assert(!expect_dp && !motion.active && bg_level==117);
+    assert(bg_level_cmd(4,zero,3));step(210,0);
+    assert(pending==4 && tx[12]==1 && tx[16]==0);
+    step(4200,0);
+    assert(bg_color_cmd(6,red,4));step(210,0);
+    assert(bg_switch(0) && delayed_off);echo_level(2);
+    assert(!delayed_off && tx[12]==1 && tx[16]==0);
+    step(4200,0);
 }
 int main(void) {
     ticks=UINT32_MAX-40000;
@@ -144,6 +193,7 @@ int main(void) {
     assert(!pending && bg_onoff==1 && !waiting_state);
     u32 done=bg_sws_result;
     step(4100,0); assert(done==bg_sws_result);
+    test_levels();
     const u8 other[]="{\"p\":\"other\"}";
     feed(f,tuya_encode(f,102,1,other,sizeof(other)-1));step(10,0);
     assert(!target_ok && !bg_switch(0));

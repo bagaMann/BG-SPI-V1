@@ -4,7 +4,7 @@
 #endif
 #include "tuya_uart.h"
 
-/* Only an explicit On/Off command may write DP1. 0xff = unknown ZCL boolean. */
+/* Explicit light control only. 0xff = unknown ZCL boolean. */
 u8 bg_onoff = 0xff;
 static u8 target_ok, waiting_state, target_value, uncertain;
 static u32 write_start;
@@ -18,12 +18,15 @@ static tuya_rx_t rx;
 static u32 last_rx, last_faults, total, frames, tx_start;
 static u16 sequence, pending_seq;
 static u8 mode, pending, transmitting, product;
-static u8 tx[20] __attribute__((aligned(4)));
+static u8 tx[32] __attribute__((aligned(4)));
 
 /* The query ACK and the asynchronous DP report are independent. */
 static u32 auto_due, query_start, reports;
 static u8 automatic, attempts, last_network, announced, want_query;
 static u8 watching, query_id, got_ack, got_report;
+
+static bool start_frame(u8 cmd,const u8 *data,u8 len,u32 now);
+#include "level.inc"
 
 static void rx_irq(void)
 {
@@ -62,6 +65,7 @@ static void configure(u8 m)
     head = tail = 0;
     rx_dma[0] = rx.used = rx.expected = 0;
     pending = transmitting = product = 0;
+    halt_level();expect_dp=delayed_off=0;
     target_ok = waiting_state = 0;
     announced = 0xff;
     want_query = watching = 0;
@@ -143,6 +147,7 @@ static void received(u16 seq, u8 cmd, const u8 *p, u16 n)
         u16 len = tuya_u16(p+2);
         printf("[DP] id=%d hex=%02x type=%02x len=%d\r\n",p[0],p[0],p[1],len);
         if (len) {
+            if (target_ok) level_feedback(cmd,p[0],p[1],p+4,len);
             if (target_ok && p[0]==1 && p[1]==1 && len==1 && p[4]<=1) {
                 bg_onoff = p[4];
                 uncertain = 0;
@@ -151,7 +156,7 @@ static void received(u16 seq, u8 cmd, const u8 *p, u16 n)
                     /* gt5al3bl answers 04 with two 05 frames using its own sequence.
                      * Only the first matching DP1 completes this write. A spontaneous
                      * 06/2C updates state but cannot acknowledge a transport request. */
-                    if (pending == 4 && cmd == 5) {
+                    if (pending == 4 && !expect_dp && cmd == 5) {
                         pending = 0;
                         bg_sws_result = 0x03040000u | pending_seq;
                         printf("[LIGHT] confirmed tx=%04x rx=%04x DP1=%d\r\n",
@@ -170,23 +175,22 @@ static void received(u16 seq, u8 cmd, const u8 *p, u16 n)
 }
 
 /* DMA keeps ownership of tx until TX_DONE. No event pool, no spin loops. */
-static void request(u8 cmd, u8 value, u32 now)
+static bool start_frame(u8 cmd,const u8 *data,u8 len,u32 now)
 {
+    if (len>sizeof(tx)-4-TUYA_FRAME_OVERHEAD) return false;
     if (++sequence > 0xfff0) sequence = 1;
-    const u8 dp1[5]={1,1,0,1,value};
-    tx[0] = cmd == 4 ? tuya_encode(tx+4,sequence,4,dp1,sizeof(dp1)) :
-        tuya_encode(tx+4, sequence, cmd, &value, (cmd == 2 || (cmd == 0x28 && value)) ? 1 : 0);
+    tx[0]=tuya_encode(tx+4,sequence,cmd,data,len);
     tx[1] = tx[2] = tx[3] = 0;
     if (!uart_dma_send(tx)) {
         bg_sws_result = 0xe1000000u;
         printf("[TX] DMA busy\r\n");
-        return;
+        return false;
     }
     if (cmd == 0x28) {
         watching = 1;
         got_report = got_ack = 0;
         query_start = now;
-        query_id = value;
+        query_id = len ? data[0] : 0;
         printf("[QUERY] id=%d (0=all)\r\n",query_id);
     }
     pending_seq = sequence;
@@ -195,15 +199,29 @@ static void request(u8 cmd, u8 value, u32 now)
     pending = cmd;
     bg_sws_result = 0x01000000u | ((u32)cmd << 16) | sequence;
     dump("TX", tx+4, tx[0]);
+    return true;
+}
+
+static void request(u8 cmd,u8 value,u32 now)
+{
+    const u8 dp1[5]={1,1,0,1,value};
+    if (cmd==4) start_frame(4,dp1,5,now);
+    else start_frame(cmd,&value,(cmd==2 || (cmd==0x28 && value)) ? 1 : 0,now);
 }
 
 bool bg_switch(u8 command)
 {
-    if (!target_ok || pending || transmitting || command>2 ||
+    if (target_ok && command==0 && expect_dp) {
+        halt_level();
+        delayed_off=1;
+        return true;
+    }
+    if (!target_ok || pending || transmitting || expect_dp || delayed_off || command>2 ||
         (command==2 && (bg_onoff>1 || uncertain || waiting_state))) {
         printf("[LIGHT] rejected cmd=%d ready=%d busy=%d state=%d\r\n",command,target_ok,pending,bg_onoff);
         return false;
     }
+    halt_level();
     u8 value = command==2 ? !bg_onoff : command;
     u32 now = bg_clock_ms(clock_time());
     request(4,value,now);
@@ -280,6 +298,8 @@ void mcu_poll(u8 network)
         want_query = 0;
     }
     if ((word >> 24) != 0xb6) {
+        level_poll(now);
+        if (expect_dp || motion.active) return;
         if (!automatic || pending || transmitting || (int32_t)(now-auto_due)<0) return;
         if (!product || announced != network) {
             if (attempts >= 3) return;
@@ -301,7 +321,14 @@ void mcu_poll(u8 network)
     } else if (word==0xb604a500u || word==0xb604a501u) {
         printf("[LIGHT] SWS cmd=%02x\r\n",(u8)word);
         bg_switch((u8)word);
-    } else if (pending || transmitting) {
+    } else if ((word & 0xffffff00u)==0xb6080000u) {
+        u8 args[3]={(u8)word,0,0};
+        printf("[LEVEL] SWS accepted=%d\r\n",bg_level_cmd(4,args,3));
+    } else if (word==0xb6300000u || word==0xb6300001u) {
+        u8 args[4]={0,254,0,0};
+        if (!(word&1)) {args[0]=250;args[1]=0;}
+        printf("[LEVEL] mode accepted=%d\r\n",bg_color_cmd(word&1?6:10,args,4));
+    } else if (pending || transmitting || expect_dp) {
         printf("[SWS] busy, retry later\r\n");
     } else if ((word & 0xfffffffcu) == 0xb6010000u ||
                (word & 0xfffffffcu) == 0xb6100000u) {

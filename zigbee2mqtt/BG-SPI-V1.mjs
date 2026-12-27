@@ -1,35 +1,93 @@
-// BG-SPI-V1 1.0.04. A command ACK carries no state. Accept only valid DP1 feedback via ZCL.
-const cluster = 'genOnOff';
+// BG-SPI-V1 1.0.06. One light. No optimistic state from a successful UART write.
+const on = 'genOnOff', level = 'genLevelCtrl', color = 'lightingColorCtrl';
+const type = ['attributeReport','readResponse'];
+const valid = (v, min, max) => Number.isInteger(v) && v >= min && v <= max;
+const number = (v, min, max) => {
+    if (typeof v !== 'number' || !Number.isFinite(v) || v < min || v > max) throw new Error('Value outside supported range');
+    return v;
+};
+const numeric = (name, value_min, value_max) => ({type:'numeric',name,property:name,access:7,value_min,value_max});
+const attributes = {
+    state:[on,['onOff']], brightness:[level,['currentLevel']],
+    color:[color,['currentHue','currentSaturation','colorMode']], color_temp:[color,['colorTemperature','colorMode']],
+};
 export default {
     zigbeeModel: ['BG-SPI-V1'],
     model: 'BG-SPI-V1',
     vendor: 'bagaMann',
-    description: 'Gledopto GL-SPI-206P On/Off with AT32 feedback',
+    description: 'Gledopto GL-SPI-206P, shared dimmer, white and HS colour',
     ota: true,
-    exposes: [{type: 'light', features: [
-        {type: 'binary', name: 'state', property: 'state', access: 7, value_on: 'ON', value_off: 'OFF', value_toggle: 'TOGGLE'},
+    exposes: [{type:'light',features:[
+        {type:'binary',name:'state',property:'state',access:7,value_on:'ON',value_off:'OFF',value_toggle:'TOGGLE'},
+        numeric('brightness',0,254),
+        {...numeric('color_temp',153,370),unit:'mired'},
+        {type:'composite',name:'color_hs',property:'color',access:7,features:[numeric('hue',0,360),numeric('saturation',0,100)]},
     ]}],
     fromZigbee: [{
-        cluster, type: ['attributeReport', 'readResponse'],
-        convert: (_model, msg) => {
-            const v = msg.data.onOff;
-            if (v === 1 || v === true) return {state: 'ON'};
-            if (v === 0 || v === false) return {state: 'OFF'};
+        cluster:on,type,
+        convert: (_model,msg) => {
+            const v=msg.data.onOff;
+            if (v===1 || v===true) return {state:'ON'};
+            if (v===0 || v===false) return {state:'OFF'};
+        },
+    },{
+        cluster:level,type,
+        convert: (_model,msg) => {
+            const v=msg.data.currentLevel;
+            if (valid(v,1,254)) return {brightness:v};
+        },
+    },{
+        cluster:color,type,
+        convert: (_model,{data},_publish,_options,meta) => {
+            const result={};
+            if (data.colorMode===0 || data.colorMode===2) result.color_mode=data.colorMode===0?'hs':'color_temp';
+            if (valid(data.colorTemperature,153,370)) result.color_temp=data.colorTemperature;
+            const prev=meta?.state?.color ?? {};
+            const hue=valid(data.currentHue,0,254) ? data.currentHue*360/254 : undefined;
+            const saturation=valid(data.currentSaturation,0,254) ? data.currentSaturation*100/254 : undefined;
+            if (hue!==undefined || saturation!==undefined) {
+                result.color={};
+                if ((hue??prev.hue)!==undefined) result.color.hue=Math.round(hue??prev.hue);
+                if ((saturation??prev.saturation)!==undefined) result.color.saturation=Math.round(saturation??prev.saturation);
+            }
+            if (Object.keys(result).length) return result;
         },
     }],
     toZigbee: [{
-        key: ['state'],
-        convertSet: async (entity, key, value) => {
-            const cmd = String(value).toLowerCase();
-            if (!['off','on','toggle'].includes(cmd)) throw new Error('Expected OFF, ON or TOGGLE');
-            await entity.command(cluster, cmd, {}, {disableDefaultResponse: false});
+        key:['state','brightness','color_temp','color','transition'],
+        convertSet: async (entity,key,value,meta) => {
+            const m=meta?.message ?? {[key]:value};
+            const send=(cluster,cmd,data)=>entity.command(cluster,cmd,data,{disableDefaultResponse:false});
+            const state=String(m.state??'ON').toLowerCase();
+            if (!['on','off','toggle'].includes(state)) throw new Error('Expected OFF, ON or TOGGLE');
+            const time=Math.round(number(m.transition??0,0,6553.4)*10);
+            const b=m.brightness===undefined ? undefined : Math.round(number(m.brightness,0,254));
+            if (state==='off' || b===0) {
+                if (time) await send(level,'moveToLevelWithOnOff',{level:0,transtime:time});
+                else await send(on,'off',{});
+                return;
+            }
+            if (state==='toggle') { await send(on,'toggle',{});return; }
+            if (m.color!==undefined && m.color_temp!==undefined) throw new Error('Choose color or color_temp');
+            if (m.color_temp!==undefined) {
+                await send(color,'moveToColorTemp',{colortemp:Math.round(number(m.color_temp,153,370)),transtime:0});
+            } else if (m.color!==undefined) {
+                const h=number(m.color?.hue??m.color?.h,0,360), s=number(m.color?.saturation??m.color?.s,0,100);
+                await send(color,'moveToHueAndSaturation',{hue:Math.round(h*254/360),saturation:Math.round(s*254/100),transtime:0});
+            } else if (b===undefined && m.state!==undefined) await send(on,'on',{});
+            if (b!==undefined) await send(level,'moveToLevelWithOnOff',{level:b,transtime:time});
         },
-        convertGet: async (entity) => { await entity.read(cluster, ['onOff']); },
+        convertGet: async (entity,key) => {
+            if (attributes[key]) await entity.read(...attributes[key]);
+        },
     }],
-    configure: async (device, coordinatorEndpoint) => {
-        const ep = device.getEndpoint(1);
-        await ep.bind(cluster, coordinatorEndpoint);
-        await ep.configureReporting(cluster, [{attribute:'onOff', minimumReportInterval:0, maximumReportInterval:300, reportableChange:1}]);
-        await ep.read(cluster, ['onOff']);
+    configure: async (device,coordinatorEndpoint) => {
+        const ep=device.getEndpoint(1);
+        for (const [cluster,names] of [[on,['onOff']],[level,['currentLevel']],[color,['colorMode','colorTemperature','currentHue','currentSaturation']]]) {
+            await ep.bind(cluster,coordinatorEndpoint);
+            const entries=names.map(attribute=>({attribute,minimumReportInterval:cluster===on?0:1,maximumReportInterval:300,reportableChange:1}));
+            await ep.configureReporting(cluster,entries);
+            await ep.read(cluster,names);
+        }
     },
 };

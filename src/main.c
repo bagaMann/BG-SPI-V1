@@ -17,7 +17,7 @@ static u8 zcl_version = 3;
 static u8 application_version = APP_RELEASE;
 static u8 manufacturer[] = {8, 'b','a','g','a','M','a','n','n'};
 static u8 model[] = {9, 'B','G','-','S','P','I','-','V','1'};
-static u8 build_id[] = {6, '1','.','0','.','0','5'};
+static u8 build_id[] = {6, '1','.','0','.','0','6'};
 static u8 power_source = 1;
 static u16 basic_revision = 1;
 static u16 identify_revision = 1;
@@ -76,7 +76,46 @@ static status_t switch_register(u8 ep,u16 manufacturer_code,u8 count,const zclAt
     return zcl_registerCluster(ep,ZCL_CLUSTER_GEN_ON_OFF,manufacturer_code,count,attrs,switch_command,cb);
 }
 
+#define LEVEL ZCL_CLUSTER_GEN_LEVEL_CONTROL
+#define COLOR ZCL_CLUSTER_LIGHTING_COLOR_CONTROL
+#define RR (READ|ACCESS_CONTROL_REPORTABLE)
+static u8 low=1,high=254,options=0;
+static u16 min_ct=153,max_ct=370,capabilities=0x11,revision=1;
+static const zclAttrInfo_t levels[]={
+    {0,ZCL_DATA_TYPE_UINT8,RR,&bg_level},
+    {1,ZCL_DATA_TYPE_UINT16,READ,(u8 *)&bg_remaining},
+    {2,ZCL_DATA_TYPE_UINT8,READ,&low},
+    {3,ZCL_DATA_TYPE_UINT8,READ,&high},
+    {0xf,ZCL_DATA_TYPE_BITMAP8,READ,&options},
+    {0xfffd,ZCL_DATA_TYPE_UINT16,READ,(u8 *)&revision},
+};
+static const zclAttrInfo_t colors[]={
+    {0,ZCL_DATA_TYPE_UINT8,RR,&bg_hue},
+    {1,ZCL_DATA_TYPE_UINT8,RR,&bg_sat},
+    {7,ZCL_DATA_TYPE_UINT16,RR,(u8 *)&bg_mired},
+    {8,ZCL_DATA_TYPE_ENUM8,RR,&bg_color_mode},
+    {0x400a,ZCL_DATA_TYPE_BITMAP16,READ,(u8 *)&capabilities},
+    {0x400b,ZCL_DATA_TYPE_UINT16,READ,(u8 *)&min_ct},
+    {0x400c,ZCL_DATA_TYPE_UINT16,READ,(u8 *)&max_ct},
+    {0xfffd,ZCL_DATA_TYPE_UINT16,READ,(u8 *)&revision},
+};
+static status_t adjust(zclIncoming_t *m)
+{
+    u16 cluster=m->msg->indInfo.cluster_id;
+    u8 cmd=m->hdr.cmd;
+    if (m->hdr.frmCtrl.bf.dir != ZCL_FRAME_CLIENT_SERVER_DIR ||
+        (cluster==LEVEL ? cmd>7 : (cmd!=6 && cmd!=10))) return ZCL_STA_UNSUP_CLUSTER_COMMAND;
+    bool ok=cluster==LEVEL ? bg_level_cmd(cmd,m->pData,m->dataLen) : bg_color_cmd(cmd,m->pData,m->dataLen);
+    printf("[LEVEL] cluster=%04x cmd=%02x src=%04x accepted=%d\r\n",cluster,cmd,m->msg->indInfo.src_short_addr,ok);
+    return ok ? ZCL_STA_SUCCESS : ZCL_STA_FAILURE;
+}
+static status_t reg_level(u8 ep,u16 code,u8 n,const zclAttrInfo_t a[],cluster_forAppCb_t cb)
+{ return zcl_registerCluster(ep,LEVEL,code,n,a,adjust,cb); }
+static status_t reg_color(u8 ep,u16 code,u8 n,const zclAttrInfo_t a[],cluster_forAppCb_t cb)
+{ return zcl_registerCluster(ep,COLOR,code,n,a,adjust,cb); }
 static const zcl_specClusterInfo_t clusters[] = {
+    {LEVEL, MANUFACTURER_CODE_NONE, COUNT(levels),levels,reg_level,NULL},
+    {COLOR, MANUFACTURER_CODE_NONE, COUNT(colors),colors,reg_color,NULL},
     {ZCL_CLUSTER_GEN_ON_OFF, MANUFACTURER_CODE_NONE, COUNT(switch_attrs), switch_attrs, switch_register, NULL},
     {ZCL_CLUSTER_GEN_BASIC, MANUFACTURER_CODE_NONE, COUNT(basic_attrs),
         basic_attrs, zcl_basic_register, NULL},
@@ -84,11 +123,11 @@ static const zcl_specClusterInfo_t clusters[] = {
         identify_attrs, zcl_identify_register, identify_cmd},
 };
 static u16 server_clusters[] = {
-    ZCL_CLUSTER_GEN_BASIC, ZCL_CLUSTER_GEN_IDENTIFY, ZCL_CLUSTER_GEN_ON_OFF,
+    ZCL_CLUSTER_GEN_BASIC, ZCL_CLUSTER_GEN_IDENTIFY, ZCL_CLUSTER_GEN_ON_OFF, LEVEL, COLOR,
 };
 static u16 client_clusters[] = {ZCL_CLUSTER_OTA};
 static af_simple_descriptor_t endpoint = {
-    HA_PROFILE_ID, HA_DEV_ONOFF_LIGHT, ENDPOINT, 1, 0,
+    HA_PROFILE_ID, HA_DEV_EXTENDED_COLOR_LIGHT, ENDPOINT, 1, 0,
     COUNT(server_clusters), COUNT(client_clusters), server_clusters, client_clusters,
 };
 
@@ -194,7 +233,7 @@ int main(void)
     drv_platform_init();
     os_init(false);
     bg_log_init();
-    printf("[BOOT] BG-SPI-V1 1.0.05 router ZT2S\r\n");
+    printf("[BOOT] BG-SPI-V1 1.0.06 router ZT2S\r\n");
     mcu_init();
 
     zb_init();
