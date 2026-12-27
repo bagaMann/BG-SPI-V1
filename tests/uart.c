@@ -71,8 +71,35 @@ static void test_levels(void) {
     step(140,0);echo_level(4);
     step(140,0);echo_level(3);
     assert(bg_mired==250 && bg_level==64 && bg_color_mode==2);
+    /* Bound brightness, 255 from a legacy sender must become 254 / DP3=1000. */
+    const u8 legacy[]={255,0,0};
+    assert(bg_level_cmd(4,legacy,3));step(140,0);
+    assert(tx[12]==3 && tuya_u16(tx+18)==1000);echo_level(3);
+    assert(bg_level==254 && bank[WHITE]==254);
+    assert(bg_level_cmd(0,legacy,3));step(140,0);assert(!motion.active && !pending);
+    /* Hold, release while a DP is in flight, step with limits, timed absolute. */
+    const u8 warmer[]={1,50,0,0,0,0,0},cooler[]={3,50,0,0,0,0,0,0,0};
+    const u8 stop[]={0,0,0,0,0,0,0};
+    const u8 limited[]={1,255,0,0,0,153,0,44,1,1,1};
+    const u8 to280[]={24,1,4,0,0,0};
+    assert(!bg_color_cmd(0x4b,warmer,6) && !bg_color_cmd(0x4c,cooler,8));
+    assert(bg_color_cmd(0x4b,warmer,7));step(2,0);step(200,0);
+    assert(expect_dp==4 && bg_color_cmd(0x47,NULL,0));echo_level(4);
+    assert(bg_mired==260 && !motion.active);
+    assert(bg_color_cmd(0x4c,cooler,9));step(140,0);echo_level(4);
+    assert(bg_mired==210);
+    assert(bg_color_cmd(0x4c,limited,11));step(140,0);echo_level(4);
+    assert(bg_mired==300);
+    assert(bg_color_cmd(10,to280,6));step(140,0);step(200,0);echo_level(4);
+    assert(bg_mired==290);step(140,0);echo_level(4);
+    assert(bg_mired==280 && bg_level==254);
+    assert(bg_color_cmd(0x4b,warmer,7));step(140,0);step(200,0);echo_level(4);
+    assert(bg_color_cmd(0x4b,stop,7));step(200,0);
+    assert(!motion.active && !pending && bg_mired==290);
+    assert(bg_color_cmd(10,ct,4));step(5,0);echo_level(4);step(140,0);
+    assert(bg_mired==250 && !pending && !motion.active);
     assert(bg_level_cmd(4,half,3));step(140,0);
-    assert(bg_level==64);echo_level(3);assert(bg_level==127);
+    assert(bg_level==254);echo_level(3);assert(bg_level==127);
     assert(bg_color_cmd(6,red,4));step(140,0);echo_level(2);
     step(140,0);
     const u8 immediate[]={64,0,0};

@@ -17,7 +17,7 @@ static u8 zcl_version = 3;
 static u8 application_version = APP_RELEASE;
 static u8 manufacturer[] = {8, 'b','a','g','a','M','a','n','n'};
 static u8 model[] = {9, 'B','G','-','S','P','I','-','V','1'};
-static u8 build_id[] = {6, '1','.','0','.','0','6'};
+static u8 build_id[] = {6, '1','.','0','.','0','7'};
 static u8 power_source = 1;
 static u16 basic_revision = 1;
 static u16 identify_revision = 1;
@@ -104,7 +104,7 @@ static status_t adjust(zclIncoming_t *m)
     u16 cluster=m->msg->indInfo.cluster_id;
     u8 cmd=m->hdr.cmd;
     if (m->hdr.frmCtrl.bf.dir != ZCL_FRAME_CLIENT_SERVER_DIR ||
-        (cluster==LEVEL ? cmd>7 : (cmd!=6 && cmd!=10))) return ZCL_STA_UNSUP_CLUSTER_COMMAND;
+        (cluster==LEVEL ? cmd>7 : (cmd!=6 && cmd!=10 && cmd!=0x47 && cmd!=0x4b && cmd!=0x4c))) return ZCL_STA_UNSUP_CLUSTER_COMMAND;
     bool ok=cluster==LEVEL ? bg_level_cmd(cmd,m->pData,m->dataLen) : bg_color_cmd(cmd,m->pData,m->dataLen);
     printf("[LEVEL] cluster=%04x cmd=%02x src=%04x accepted=%d\r\n",cluster,cmd,m->msg->indInfo.src_short_addr,ok);
     return ok ? ZCL_STA_SUCCESS : ZCL_STA_FAILURE;
@@ -233,7 +233,7 @@ int main(void)
     drv_platform_init();
     os_init(false);
     bg_log_init();
-    printf("[BOOT] BG-SPI-V1 1.0.06 router ZT2S\r\n");
+    printf("[BOOT] BG-SPI-V1 1.0.07 router ZT2S\r\n");
     mcu_init();
 
     zb_init();

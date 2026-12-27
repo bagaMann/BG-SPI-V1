@@ -11,7 +11,9 @@ static u8 expect_dp, expect_len, expected[11];
 static u32 sent_at;
 static struct {
     u8 active, bank, power, setup, initial, target, started, off;
-    u16 hue, sat, ct;
+    u16 hue, sat, ct, ct_from;
+    u8 ct_started, restore_white;
+    u32 ct_start, ct_ms;
     u32 start, duration;
 } motion;
 
@@ -63,6 +65,8 @@ static void level_feedback(u8 cmd,u8 id,u8 type,const u8 *p,u16 len)
 static void plan(u8 b,u8 from,u8 target,u32 ms,u8 power)
 {
     motion.bank=b;motion.initial=from;motion.target=target;
+    motion.ct_started=motion.restore_white=0;
+    motion.ct_ms=0;
     motion.duration=from==255 ? 0 : ms;
     motion.started=motion.setup=motion.off=0;
     motion.power=power; motion.active=1;
@@ -70,19 +74,69 @@ static void plan(u8 b,u8 from,u8 target,u32 ms,u8 power)
     want_query=0;
 }
 
-/* Mode selection is explicit. Never infer a colour from a scene or music. */
+/* ZCL step/move limits are in mireds. Zero requests the physical limit. */
+static u16 bounded_ct(int value,u16 lo,u16 hi)
+{
+    return value<lo ? lo : value>hi ? hi : (u16)value;
+}
+
+static void stop_ct(void)
+{
+    if (motion.active && motion.setup && motion.bank==WHITE) halt_level();
+}
+
 bool bg_color_cmd(u8 cmd,const u8 *p,u16 len)
 {
-    if (!target_ok || delayed_off || (len!=4 && len!=6) || (cmd!=6 && cmd!=10)) return false;
-    u8 b=cmd==10 ? WHITE : COLOUR;
-    u16 ct=le16(p);
-    if ((b==WHITE && (ct<153 || ct>370)) || (b==COLOUR && (p[0]>254 || p[1]>254))) return false;
+    if (cmd==0x47) {
+        if (len!=0 && len!=2) return false;
+        stop_ct();
+        return true;
+    }
+    if (cmd!=6 && cmd!=10 && cmd!=0x4b && cmd!=0x4c) return false;
+    u8 size=cmd==0x4b ? 7 : cmd==0x4c ? 9 : 4;
+    if (len!=size && len!=size+2) return false;
+    if (cmd==0x4b && !p[0]) {stop_ct();return true;}
+    if (!target_ok || delayed_off) return false;
+    u8 b=cmd==6 ? COLOUR : WHITE;
+    u16 from=bg_mired==0xffff ? 250 : bg_mired;
+    u16 ct=from, ds=0;
+    u32 ms=0;
+    if (cmd==6) {
+        if (p[0]==255 || p[1]==255) return false;
+    } else if (cmd==10) {
+        ct=bounded_ct(le16(p),153,370);
+        ds=le16(p+2);
+    } else {
+        u16 amount=le16(p+1);
+        if ((p[0]!=1 && p[0]!=3) || !amount) return false;
+        u16 lo=le16(p+size-4), hi=le16(p+size-2);
+        if (lo<153) lo=153;
+        if (!hi || hi>370) hi=370;
+        if (lo>hi) return false;
+        if (cmd==0x4b) {
+            ct=p[0]==1 ? hi : lo;
+            if ((p[0]==1 && from>hi) || (p[0]==3 && from<lo)) return false;
+            u16 distance=ct>from ? ct-from : from-ct;
+            ms=((u32)distance*1000+amount-1)/amount;
+        } else {
+            ct=bounded_ct((int)from+(p[0]==1 ? (int)amount : -(int)amount),lo,hi);
+            ds=le16(p+3);
+        }
+    }
+    if (ds && ds!=0xffff && ct!=from) ms=(u32)ds*100;
     u8 level=bank[b]==255 ? 64 : bank[b];
     plan(b,level,level,0,1);
     motion.setup=1;
+    motion.restore_white=active_mode!=WHITE || bank[WHITE]==255;
     motion.ct=ct;
-    motion.hue=((u32)p[0]*360+127)/254;
-    motion.sat=((u32)p[1]*1000+127)/254;
+    motion.ct_from=from;
+    motion.ct_ms=ms;
+    if (b==WHITE) {
+        printf("[CT] cmd=%02x from=%d target=%d ms=%d\r\n",cmd,from,ct,ms);
+    } else {
+        motion.hue=((u32)p[0]*360+127)/254;
+        motion.sat=((u32)p[1]*1000+127)/254;
+    }
     return true;
 }
 
@@ -92,7 +146,7 @@ bool bg_level_cmd(u8 cmd,const u8 *p,u16 len)
     const u8 sizes[]={3,2,4,0};
     u8 op=cmd&3,with=cmd&4,n=sizes[op];
     if (len!=n && len!=n+2) return false;
-    if (op==3) {halt_level();return true;}
+    if (op==3) {if (!(motion.setup && motion.bank==WHITE && motion.ct_ms)) halt_level();return true;}
     if (!target_ok || delayed_off) return false;
     if (!with && bg_onoff==0 && !(len==n+2 && (p[n]&p[n+1]&1))) return true;
     if (op==0 && !p[0] && with && (!le16(p+1) || active_mode>1 || bg_level==255)) return bg_switch(0);
@@ -110,7 +164,9 @@ bool bg_level_cmd(u8 cmd,const u8 *p,u16 len)
         u8 rate=p[1]==255 ? 50 : p[1];
         ms=(u32)(p[0] ? from-dst : dst-from)*1000/rate;
     } else {
-        if (!op && p[0]==255) return false;
+        /* Legacy senders encode 100% as 255. Only clamp absolute levels,
+         * never a Move rate or the unknown readback sentinel. */
+        if (!op && p[0]==255) printf("[LEVEL] 255 -> 254\r\n");
         dst=op ? (int)from+(p[0] ? -(int)p[1] : p[1]) : p[0];
         if (dst<0) dst=0;
         if (dst>254) dst=254;
@@ -158,9 +214,21 @@ static void level_poll(u32 now)
     }
     if (active_mode!=b) {halt_level();return;}
     u8 buf[11]={0};
-    if (motion.setup && b==WHITE && bg_mired!=motion.ct) {
-        be16(buf+2,((u32)(370-motion.ct)*1000+108)/217);
-        level_write(4,2,buf,4,now);return;
+    if (motion.setup && b==WHITE) {
+        if (!motion.ct_started) {motion.ct_start=now;motion.ct_started=1;}
+        u32 passed=now-motion.ct_start;
+        u16 ct=motion.ct;
+        if (passed<motion.ct_ms) {
+            int diff=(int)motion.ct-motion.ct_from;
+            u32 step=(passed*(u32)(diff<0?-diff:diff)+motion.ct_ms/2)/motion.ct_ms;
+            ct=diff<0 ? motion.ct_from-step : motion.ct_from+step;
+            if (ct==bg_mired) return;
+        }
+        if (ct!=bg_mired) {
+            be16(buf+2,((u32)(370-ct)*1000+108)/217);
+            level_write(4,2,buf,4,now);return;
+        }
+        if (!motion.restore_white) motion.setup=0;
     }
     if (!motion.started) {motion.start=now;motion.started=1;}
     u32 elapsed=now-motion.start;
@@ -175,7 +243,10 @@ static void level_poll(u32 now)
     if (end && motion.off && (bank[b]==1 || !motion.duration)) {
         halt_level();bg_switch(0);return;
     }
-    if (end && !motion.setup && v==bank[b]) {halt_level();return;}
+    if (end && !motion.setup && v==bank[b]) {
+        printf("[LEVEL] unchanged current=%d target=%d\r\n",bank[b],v);
+        halt_level();return;
+    }
     if (b==WHITE) {
         be16(buf+2,to_dp(v));level_write(3,2,buf,4,now);
     } else {

@@ -1,4 +1,4 @@
-// BG-SPI-V1 1.0.06. One light. No optimistic state from a successful UART write.
+// BG-SPI-V1 1.0.07. One light. No optimistic state from a successful UART write.
 const on = 'genOnOff', level = 'genLevelCtrl', color = 'lightingColorCtrl';
 const type = ['attributeReport','readResponse'];
 const valid = (v, min, max) => Number.isInteger(v) && v >= min && v <= max;
@@ -54,14 +54,15 @@ export default {
         },
     }],
     toZigbee: [{
-        key:['state','brightness','color_temp','color','transition'],
+        key:['state','brightness','brightness_percent','color_temp','color','transition'],
         convertSet: async (entity,key,value,meta) => {
             const m=meta?.message ?? {[key]:value};
             const send=(cluster,cmd,data)=>entity.command(cluster,cmd,data,{disableDefaultResponse:false});
             const state=String(m.state??'ON').toLowerCase();
             if (!['on','off','toggle'].includes(state)) throw new Error('Expected OFF, ON or TOGGLE');
             const time=Math.round(number(m.transition??0,0,6553.4)*10);
-            const b=m.brightness===undefined ? undefined : Math.round(number(m.brightness,0,254));
+            const b=m.brightness!==undefined ? Math.min(254,Math.round(number(m.brightness,0,255))) :
+                m.brightness_percent===undefined ? undefined : Math.round(number(m.brightness_percent,0,100)*254/100);
             if (state==='off' || b===0) {
                 if (time) await send(level,'moveToLevelWithOnOff',{level:0,transtime:time});
                 else await send(on,'off',{});
@@ -70,7 +71,7 @@ export default {
             if (state==='toggle') { await send(on,'toggle',{});return; }
             if (m.color!==undefined && m.color_temp!==undefined) throw new Error('Choose color or color_temp');
             if (m.color_temp!==undefined) {
-                await send(color,'moveToColorTemp',{colortemp:Math.round(number(m.color_temp,153,370)),transtime:0});
+                await send(color,'moveToColorTemp',{colortemp:Math.round(number(m.color_temp,153,370)),transtime:b===undefined?time:0});
             } else if (m.color!==undefined) {
                 const h=number(m.color?.hue??m.color?.h,0,360), s=number(m.color?.saturation??m.color?.s,0,100);
                 await send(color,'moveToHueAndSaturation',{hue:Math.round(h*254/360),saturation:Math.round(s*254/100),transtime:0});

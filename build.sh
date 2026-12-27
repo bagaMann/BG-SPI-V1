@@ -73,6 +73,6 @@ if grep -Eq ' (drv_uart_tx_start|malloc|calloc|realloc)$' <<< "$symbols"; then
     exit 1
 fi
 mkdir -p "$root/bin"
-cp out/BG-SPI-V1.bin "$root/bin/BG-SPI-V1_1.0.06.bin"
-chmod 644 "$root/bin/BG-SPI-V1_1.0.06.bin"
-python3 "$root/tools/pack.py" "$root/bin/BG-SPI-V1_1.0.06.bin"
+cp out/BG-SPI-V1.bin "$root/bin/BG-SPI-V1_1.0.07.bin"
+chmod 644 "$root/bin/BG-SPI-V1_1.0.07.bin"
+python3 "$root/tools/pack.py" "$root/bin/BG-SPI-V1_1.0.07.bin"

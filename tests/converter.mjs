@@ -18,7 +18,14 @@ assert.deepEqual(calls.at(-2).slice(2,4),['moveToColorTemp',{colortemp:250,trans
 assert.deepEqual(calls.at(-1).slice(2,4),['moveToLevelWithOnOff',{level:127,transtime:20}]);
 await set({color:{hue:120,saturation:100}});
 assert.deepEqual(calls.at(-1)[3],{hue:85,saturation:254,transtime:0});
-await assert.rejects(set({brightness:255}));
+for (const msg of [{brightness:255},{brightness:254},{brightness_percent:100}]) {
+    await set(msg);
+    assert.deepEqual(calls.at(-1).slice(2,4),['moveToLevelWithOnOff',{level:254,transtime:0}]);
+}
+assert.equal(def.exposes[0].features.find(f=>f.property==='brightness').value_max,254);
+await assert.rejects(set({brightness:256}));
+await set({color_temp:370,transition:2});
+assert.equal(calls.at(-1)[3].transtime,20);
 await assert.rejects(set({color_temp:152}));
 await set({brightness:0});
 assert.equal(calls.at(-1)[2],'off');
