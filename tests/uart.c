@@ -27,8 +27,8 @@ enum {GPIO_PB1=1, GPIO_PB7=7, GPIO_PC2=12, GPIO_PC3=13, AS_GPIO=0,
 static void drv_uart_pin_set(int t,int r) { selected=t; assert((t==1 && r==7)||(t==12 && r==13)); }
 static void drv_uart_init(u32 b,u8 *p,u16 n,void (*cb)(void)) {speed=b;assert(p && n==320 && cb);}
 static u8 uart_dma_send(u8 *p) {
-    assert(p[0]==9 || p[0]==10);
-    assert(p[9]==1 || p[9]==2 || p[9]==0x28);
+    assert(p[0]==14 || p[0]==9 || p[0]==10);
+    assert(p[9]==4 || p[9]==1 || p[9]==2 || p[9]==0x28);
     assert(!p[1] && !p[2] && !p[3]);
     sent++;
     return 1;
@@ -110,5 +110,26 @@ int main(void) {
     mcu_init();
     for(int i=0;i<8;i++)step(2100,0);
     assert(attempts==3 && sent==13);
+    assert(!bg_switch(1));
+    feed(f,tuya_encode(f,101,1,pid,sizeof(pid)-1));step(10,0);
+    assert(pending==2); feed(f,tuya_encode(f,pending_seq,2,NULL,0));step(25,0);
+    assert(target_ok && bg_onoff==255 && !bg_switch(2));
+    step(10,0xb604a500);
+    const u8 off[]={1,1,0,1,0};
+    assert(tx[0]==14 && tx[9]==4 && !memcmp(tx+12,off,5) && !bg_switch(1));
+    feed(f,tuya_encode(f,pending_seq,4,NULL,0));step(30,0);
+    assert(!pending && bg_onoff==255 && !bg_switch(2));
+    const u8 invalid[]={1,1,0,1,2};
+    feed(f,tuya_encode(f,99,6,invalid,5));step(30,0); assert(bg_onoff==255);
+    feed(f,tuya_encode(f,100,5,off,5));step(30,0);
+    assert(bg_onoff==0 && !waiting_state && bg_switch(2) && tx[16]==1);
+    step(4100,0);assert(bg_onoff==0 && !bg_switch(2));
+    const u8 on[]={1,1,0,1,1};
+    feed(f,tuya_encode(f,101,6,on,5));step(30,0);
+    assert(bg_onoff==1 && bg_switch(2) && tx[16]==0);
+    step(4100,0);
+    const u8 other[]="{\"p\":\"other\"}";
+    feed(f,tuya_encode(f,102,1,other,sizeof(other)-1));step(10,0);
+    assert(!target_ok && !bg_switch(0));
     printf("UART + SWS OK: %u valid frames, bounded overflow, DMA timeout, timer wrap and reader recovery\n",frames);
 }

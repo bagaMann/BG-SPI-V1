@@ -17,7 +17,7 @@ static u8 zcl_version = 3;
 static u8 application_version = APP_RELEASE;
 static u8 manufacturer[] = {8, 'b','a','g','a','M','a','n','n'};
 static u8 model[] = {9, 'B','G','-','S','P','I','-','V','1'};
-static u8 build_id[] = {6, '1','.','0','.','0','3'};
+static u8 build_id[] = {6, '1','.','0','.','0','4'};
 static u8 power_source = 1;
 static u16 basic_revision = 1;
 static u16 identify_revision = 1;
@@ -55,18 +55,39 @@ static status_t identify_cmd(zclIncomingAddrInfo_t *addr, u8 cmd, void *payload)
     }
     return ZCL_STA_SUCCESS;
 }
+static u16 switch_revision = 1;
+static const zclAttrInfo_t switch_attrs[] = {
+    {ZCL_ATTRID_ONOFF, ZCL_DATA_TYPE_BOOLEAN, READ | ACCESS_CONTROL_REPORTABLE, &bg_onoff},
+    {ZCL_ATTRID_GLOBAL_CLUSTER_REVISION, ZCL_DATA_TYPE_UINT16, READ, (u8 *)&switch_revision},
+};
+
+/* Return busy/unknown failures to ZCL. SDK onOff wrapper ignores app status. */
+static status_t switch_command(zclIncoming_t *m)
+{
+    u8 cmd = m->hdr.cmd;
+    if (m->hdr.frmCtrl.bf.dir != ZCL_FRAME_CLIENT_SERVER_DIR || cmd > ZCL_CMD_ONOFF_TOGGLE || m->dataLen)
+        return ZCL_STA_UNSUP_CLUSTER_COMMAND;
+    return bg_switch(cmd) ? ZCL_STA_SUCCESS : ZCL_STA_FAILURE;
+}
+
+static status_t switch_register(u8 ep,u16 manufacturer_code,u8 count,const zclAttrInfo_t attrs[],cluster_forAppCb_t cb)
+{
+    return zcl_registerCluster(ep,ZCL_CLUSTER_GEN_ON_OFF,manufacturer_code,count,attrs,switch_command,cb);
+}
+
 static const zcl_specClusterInfo_t clusters[] = {
+    {ZCL_CLUSTER_GEN_ON_OFF, MANUFACTURER_CODE_NONE, COUNT(switch_attrs), switch_attrs, switch_register, NULL},
     {ZCL_CLUSTER_GEN_BASIC, MANUFACTURER_CODE_NONE, COUNT(basic_attrs),
         basic_attrs, zcl_basic_register, NULL},
     {ZCL_CLUSTER_GEN_IDENTIFY, MANUFACTURER_CODE_NONE, COUNT(identify_attrs),
         identify_attrs, zcl_identify_register, identify_cmd},
 };
 static u16 server_clusters[] = {
-    ZCL_CLUSTER_GEN_BASIC, ZCL_CLUSTER_GEN_IDENTIFY,
+    ZCL_CLUSTER_GEN_BASIC, ZCL_CLUSTER_GEN_IDENTIFY, ZCL_CLUSTER_GEN_ON_OFF,
 };
 static u16 client_clusters[] = {ZCL_CLUSTER_OTA};
 static af_simple_descriptor_t endpoint = {
-    HA_PROFILE_ID, HA_DEV_RANGE_EXTENDER, ENDPOINT, 1, 0,
+    HA_PROFILE_ID, HA_DEV_ONOFF_LIGHT, ENDPOINT, 1, 0,
     COUNT(server_clusters), COUNT(client_clusters), server_clusters, client_clusters,
 };
 
@@ -172,13 +193,14 @@ int main(void)
     drv_platform_init();
     os_init(false);
     bg_log_init();
-    printf("[BOOT] BG-SPI-V1 1.0.03 router ZT2S\r\n");
+    printf("[BOOT] BG-SPI-V1 1.0.04 router ZT2S\r\n");
     mcu_init();
 
     zb_init();
     zb_zdoCbRegister(&zdo_callbacks);
     zcl_init(zcl_event);
     af_endpointRegister(ENDPOINT, &endpoint, zcl_rx_handler, NULL);
+    zcl_reportingTabInit();
     zcl_register(ENDPOINT, COUNT(clusters), (zcl_specClusterInfo_t *)clusters);
     ota_init(OTA_TYPE_CLIENT, &endpoint, &ota_info, &ota_callbacks);
     bdb_init(&endpoint, &commission, &bdb_callbacks, 1);
@@ -198,6 +220,7 @@ int main(void)
             --identify_time;
             identify_tick += 1000;
         }
+        report_handler();
         bg_log_poll();
         ev_main();
         drv_wd_clear();

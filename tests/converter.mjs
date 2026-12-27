@@ -1,0 +1,14 @@
+import assert from 'node:assert/strict';
+import def from '../zigbee2mqtt/BG-SPI-V1.mjs';
+const read = onOff => def.fromZigbee[0].convert(null, {data:{onOff}});
+assert.equal(read(255),undefined);
+assert.equal(read(undefined),undefined);
+assert.equal(read(1).state,'ON');
+assert.equal(read(false).state,'OFF');
+const calls=[];
+const ep=Object.fromEntries(['command','read','bind','configureReporting'].map(k=>[k,(...args)=>calls.push([k,...args])]));
+await def.configure({getEndpoint:n=>n===1 && ep}, {});
+for(const v of ['OFF','ON','TOGGLE']) assert.equal(await def.toZigbee[0].convertSet(ep,'state',v),undefined);
+await assert.rejects(def.toZigbee[0].convertSet(ep,'state','other'));
+assert.deepEqual(calls.map(c=>c[0]),['bind','configureReporting','read','command','command','command']);
+assert.deepEqual(calls.slice(-3).map(c=>c[2]),['off','on','toggle']);
