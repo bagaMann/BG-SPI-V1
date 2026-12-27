@@ -87,5 +87,28 @@ int main(void) {
     for(int i=0;i<100;i++){bg_sws_mailbox.len=0;step(1,0);assert(bg_sws_mailbox.len<=253);}
     assert(sws_log.tail==sws_log.head);
     step(1,0xb6100000); assert(selected==1 && speed==9600 && sent==4);
+    mcu_init();
+    step(801,0); assert(sent==5 && pending==1);
+    const u8 pid[]="{\"p\":\"gt5al3bl\"}";
+    feed(f,tuya_encode(f,pending_seq,1,pid,sizeof(pid)-1)); step(80,0);
+    step(2000,0); assert(sent==6 && pending==2 && tx[12]==1);
+    feed(f,tuya_encode(f,pending_seq,2,NULL,0)); step(30,0);
+    step(2000,0); assert(sent==7 && pending==0x28 && tx[0]==10 && tx[12]==1);
+    feed(f,tuya_encode(f,pending_seq,0x28,NULL,0)); step(25,0);
+    assert(got_ack && !got_report && !pending);
+    step(4000,0); assert(!watching && !got_report && sent==7);
+    step(1,0x00290003); assert(sent==7 && bg_sws_command);
+    step(1,0xb6290003); assert(sent==8 && tx[12]==3 && query_id==3);
+    const u8 dp[]={3,2,0,4,0,0,1,0};
+    feed(f,tuya_encode(f,90,6,dp,sizeof(dp))); step(15,0);
+    assert(got_report && !got_ack);
+    feed(f,tuya_encode(f,pending_seq,0x28,NULL,0)); step(15,0);
+    assert(got_ack && got_report);
+    step(4010,0xb6280000); assert(tx[0]==9 && query_id==0);
+    step(4010,0); assert(!pending && !watching);
+    mcu_poll(0); assert(pending==2 && tx[12]==0);
+    mcu_init();
+    for(int i=0;i<8;i++)step(2100,0);
+    assert(attempts==3 && sent==13);
     printf("UART + SWS OK: %u valid frames, bounded overflow, DMA timeout, timer wrap and reader recovery\n",frames);
 }

@@ -17,6 +17,11 @@ static u16 sequence, pending_seq;
 static u8 mode, pending, transmitting, product;
 static u8 tx[16] __attribute__((aligned(4)));
 
+/* The query ACK and the asynchronous DP report are independent. */
+static u32 auto_due, query_start, reports;
+static u8 automatic, attempts, last_network, announced, want_query;
+static u8 watching, query_id, got_ack, got_report;
+
 static void rx_irq(void)
 {
     u32 n = rx_dma[0];
@@ -54,6 +59,8 @@ static void configure(u8 m)
     head = tail = 0;
     rx_dma[0] = rx.used = rx.expected = 0;
     pending = transmitting = product = 0;
+    announced = 0xff;
+    want_query = watching = 0;
     drv_uart_pin_set(m & 2 ? UART_TX_PC2 : UART_TX_PB1, m & 2 ? UART_RX_PC3 : UART_RX_PB7);
     dma_chn_irq_status_clr(FLD_DMA_CHN_UART_RX | FLD_DMA_CHN_UART_TX);
     drv_uart_init(baud, (u8 *)rx_dma, sizeof(rx_dma), rx_irq);
@@ -94,11 +101,22 @@ static void received(u16 seq, u8 cmd, const u8 *p, u16 n)
     frames++;
     printf("[V2] seq=%04x cmd=%02x len=%d\r\n", seq, cmd, n);
     if (pending && pending == cmd && pending_seq == seq) {
+        if (cmd == 2 && !n) {
+            attempts = 0;
+            announced = tx[12];
+            want_query = announced;
+            printf("[NET-ACK] status=%d\r\n",announced);
+        }
+        if (cmd == 0x28) {
+            got_ack = 1;
+            printf("[QUERY] ack id=%d\r\n",query_id);
+        }
         pending = 0;
         bg_sws_result = 0x02000000u | ((u32)cmd << 16) | seq;
     }
     if (cmd == 1 && has_pid(p,n)) {
         product = 1;
+        attempts = 0;
         printf("[PRODUCT] ");
         for (u16 i=0; i<n && i<200; i++)
             drv_putchar(p[i]>=32 && p[i]<127 ? p[i] : '.');
@@ -112,21 +130,33 @@ static void received(u16 seq, u8 cmd, const u8 *p, u16 n)
         }
         u16 len = tuya_u16(p+2);
         printf("[DP] id=%d hex=%02x type=%02x len=%d\r\n",p[0],p[0],p[1],len);
+        if (len) {
+            ++reports;
+            if (watching && (!query_id || p[0] == query_id)) got_report = 1;
+            dump("VALUE",p+4,len > 48 ? 48 : len);
+        }
         p += 4 + len;
         n -= 4 + len;
     }
 }
 
 /* DMA keeps ownership of tx until TX_DONE. No event pool, no spin loops. */
-static void request(u8 cmd, u8 network, u32 now)
+static void request(u8 cmd, u8 value, u32 now)
 {
     if (++sequence > 0xfff0) sequence = 1;
-    tx[0] = tuya_encode(tx+4, sequence, cmd, &network, cmd == 2 ? 1 : 0);
+    tx[0] = tuya_encode(tx+4, sequence, cmd, &value, (cmd == 2 || (cmd == 0x28 && value)) ? 1 : 0);
     tx[1] = tx[2] = tx[3] = 0;
     if (!uart_dma_send(tx)) {
         bg_sws_result = 0xe1000000u;
         printf("[TX] DMA busy\r\n");
         return;
+    }
+    if (cmd == 0x28) {
+        watching = 1;
+        got_report = got_ack = 0;
+        query_start = now;
+        query_id = value;
+        printf("[QUERY] id=%d (0=all)\r\n",query_id);
     }
     pending_seq = sequence;
     tx_start = now;
@@ -141,6 +171,10 @@ void mcu_init(void)
     bg_sws_command = bg_sws_result = 0;
     reg_clk_en0 |= FLD_CLK0_UART_EN;
     configure(0);
+    automatic = 1;
+    attempts = 0;
+    last_network = 0xff;
+    auto_due = bg_clock_ms(clock_time()) + 800;
 }
 
 void mcu_poll(u8 network)
@@ -181,19 +215,47 @@ void mcu_poll(u8 network)
         pending = 0;
     }
     u32 word = bg_sws_command;
-    if (!word) return;
+    if (watching && now-query_start >= 4000) {
+        printf("[QUERY] id=%d ack=%d report=%d\r\n",query_id,got_ack,got_report);
+        watching = 0;
+    }
+    if (network != last_network) {
+        last_network = network;
+        attempts = 0;
+        want_query = 0;
+    }
+    if ((word >> 24) != 0xb6) {
+        if (!automatic || pending || transmitting || (int32_t)(now-auto_due)<0) return;
+        if (!product || announced != network) {
+            if (attempts >= 3) return;
+            ++attempts;
+            request(product ? 2 : 1,network,now);
+            auto_due = now + 2000;
+        } else if (want_query && network && !watching) {
+            want_query = 0;
+            request(0x28,1,now);
+        }
+        return;
+    }
+    /* SWire writes little-endian bytes. Wait for the final command tag. */
     bg_sws_command = 0;
     if (word == 0xb6000000u) {
         printf("[STAT] mode=%d joined=%d product=%d bytes=%d frames=%d faults=%d logdrop=%d pending=%02x\r\n",
                mode, network, product, total, frames, faults, bg_log_drops(), pending);
+        printf("[STAT] reports=%d auto=%d\r\n",reports,automatic);
     } else if (pending || transmitting) {
         printf("[SWS] busy, retry later\r\n");
     } else if ((word & 0xfffffffcu) == 0xb6010000u ||
                (word & 0xfffffffcu) == 0xb6100000u) {
+        automatic = 0; /* manual pin selection takes priority until reboot */
         configure(word & 3);
         if (word & 0x10000) request(1,network,now);
     } else if (product && (word == 0xb6280000u || word == 0xb6020000u)) {
-        request((u8)(word >> 16),network,now);
+        want_query = 0;
+        request((u8)(word >> 16),word == 0xb6020000u ? network : 0,now);
+    } else if (product && (word & 0xffffff00u) == 0xb6290000u && (word & 0xff)) {
+        want_query = 0;
+        request(0x28,(u8)word,now);
     } else {
         printf("[SWS] rejected, check command and product response\r\n");
     }
