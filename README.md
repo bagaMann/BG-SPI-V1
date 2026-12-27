@@ -198,3 +198,7 @@ git clone https://github.com/bagaMann/BG-SPI-V1.git /opt/bg-spi-v1 && cd /opt/bg
 - Сборка проверяет CRC Telink, заголовок, длину и совпадение полезной нагрузки OTA с BIN. Тесты на ПК не проверяют физическую разводку UART, радио, OTA на плате и длительную работу под нагрузкой.
 
 [Протокол Tuya](https://developer.tuya.com/en/docs/mcu-standard-protocol/mcusdk-zigbee-uart-protocol?id=Kdg17v4544p37) · [ZT2S](https://developer.tuya.com/en/docs/iot/zt2s-module-datasheet?id=Kas9gdtath9p0) · [Руководство Gledopto](https://www.gledopto.eu/mediafiles/anleitungen/7019p-gl-spi-206p-eng.pdf)
+
+## Общие решения для проектов Telink
+
+[TELINK-IEEE-001 · Однократная смена IEEE при первой установке BG](docs/TELINK-IEEE-001.md) — план для шести проектов. При штатном обновлении сохраняем адрес действующего устройства.
