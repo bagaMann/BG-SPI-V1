@@ -127,7 +127,23 @@ int main(void) {
     const u8 on[]={1,1,0,1,1};
     feed(f,tuya_encode(f,101,6,on,5));step(30,0);
     assert(bg_onoff==1 && bg_switch(2) && tx[16]==0);
-    step(4100,0);
+    /* Replay both frames of the observed OFF response with independent sequence IDs. */
+    const u16 off_seq=pending_seq;
+    feed(f,tuya_encode(f,70,5,on,5));step(8,0);
+    assert(pending==4 && waiting_state);
+    feed(f,tuya_encode(f,71,5,invalid,5));step(8,0);
+    assert(pending==4 && waiting_state);
+    u8 pair[]={0x55,0xaa,2,0,0x4d,5,0,5,1,1,0,1,0,0x5b,
+               0x55,0xaa,2,0,0x4e,5,0,5,1,1,0,1,0,0x5c};
+    feed(pair,sizeof(pair));step(40,0);
+    assert(bg_onoff==0 && !pending && !waiting_state && bg_sws_result==(0x03040000u|off_seq));
+    assert(bg_switch(1));
+    feed(f,tuya_encode(f,0x4e,5,off,5));step(5,0);
+    assert(pending==4 && waiting_state);
+    feed(f,tuya_encode(f,0x4f,5,on,5));step(51,0);
+    assert(!pending && bg_onoff==1 && !waiting_state);
+    u32 done=bg_sws_result;
+    step(4100,0); assert(done==bg_sws_result);
     const u8 other[]="{\"p\":\"other\"}";
     feed(f,tuya_encode(f,102,1,other,sizeof(other)-1));step(10,0);
     assert(!target_ok && !bg_switch(0));

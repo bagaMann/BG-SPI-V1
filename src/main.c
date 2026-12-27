@@ -17,7 +17,7 @@ static u8 zcl_version = 3;
 static u8 application_version = APP_RELEASE;
 static u8 manufacturer[] = {8, 'b','a','g','a','M','a','n','n'};
 static u8 model[] = {9, 'B','G','-','S','P','I','-','V','1'};
-static u8 build_id[] = {6, '1','.','0','.','0','4'};
+static u8 build_id[] = {6, '1','.','0','.','0','5'};
 static u8 power_source = 1;
 static u16 basic_revision = 1;
 static u16 identify_revision = 1;
@@ -67,6 +67,7 @@ static status_t switch_command(zclIncoming_t *m)
     u8 cmd = m->hdr.cmd;
     if (m->hdr.frmCtrl.bf.dir != ZCL_FRAME_CLIENT_SERVER_DIR || cmd > ZCL_CMD_ONOFF_TOGGLE || m->dataLen)
         return ZCL_STA_UNSUP_CLUSTER_COMMAND;
+    printf("[LIGHT] ZCL cmd=%02x src=%04x seq=%d\r\n",cmd,m->msg->indInfo.src_short_addr,m->hdr.seqNum);
     return bg_switch(cmd) ? ZCL_STA_SUCCESS : ZCL_STA_FAILURE;
 }
 
@@ -193,7 +194,7 @@ int main(void)
     drv_platform_init();
     os_init(false);
     bg_log_init();
-    printf("[BOOT] BG-SPI-V1 1.0.04 router ZT2S\r\n");
+    printf("[BOOT] BG-SPI-V1 1.0.05 router ZT2S\r\n");
     mcu_init();
 
     zb_init();

@@ -146,7 +146,18 @@ static void received(u16 seq, u8 cmd, const u8 *p, u16 n)
             if (target_ok && p[0]==1 && p[1]==1 && len==1 && p[4]<=1) {
                 bg_onoff = p[4];
                 uncertain = 0;
-                if (waiting_state && bg_onoff == target_value) waiting_state = 0;
+                if (bg_onoff == target_value) {
+                    waiting_state = 0;
+                    /* gt5al3bl answers 04 with two 05 frames using its own sequence.
+                     * Only the first matching DP1 completes this write. A spontaneous
+                     * 06/2C updates state but cannot acknowledge a transport request. */
+                    if (pending == 4 && cmd == 5) {
+                        pending = 0;
+                        bg_sws_result = 0x03040000u | pending_seq;
+                        printf("[LIGHT] confirmed tx=%04x rx=%04x DP1=%d\r\n",
+                               pending_seq, seq, bg_onoff);
+                    }
+                }
                 printf("[LIGHT] DP1=%d via=%02x seq=%04x\r\n",bg_onoff,cmd,seq);
             }
             ++reports;
@@ -288,6 +299,7 @@ void mcu_poll(u8 network)
                mode, network, product, total, frames, faults, bg_log_drops(), pending);
         printf("[STAT] reports=%d auto=%d\r\n",reports,automatic);
     } else if (word==0xb604a500u || word==0xb604a501u) {
+        printf("[LIGHT] SWS cmd=%02x\r\n",(u8)word);
         bg_switch((u8)word);
     } else if (pending || transmitting) {
         printf("[SWS] busy, retry later\r\n");
