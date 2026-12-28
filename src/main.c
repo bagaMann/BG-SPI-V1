@@ -17,7 +17,7 @@ static u8 zcl_version = 3;
 static u8 application_version = APP_RELEASE;
 static u8 manufacturer[] = {8, 'b','a','g','a','M','a','n','n'};
 static u8 model[] = {9, 'B','G','-','S','P','I','-','V','1'};
-static u8 build_id[] = {6, '1','.','0','.','1','0'};
+static u8 build_id[] = {6, '1','.','0','.','1','1'};
 static u8 power_source = 1;
 static u16 basic_revision = 1;
 static u16 identify_revision = 1;
@@ -237,7 +237,7 @@ int main(void)
     drv_platform_init();
     os_init(false);
     bg_log_init();
-    printf("[BOOT] BG-SPI-V1 1.0.10 router ZT2S\r\n");
+    printf("[BOOT] BG-SPI-V1 1.0.11 router ZT2S\r\n");
     mcu_init();
 
     zb_init();

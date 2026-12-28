@@ -67,7 +67,7 @@ static void configure(u8 m)
     head = tail = 0;
     rx_dma[0] = rx.used = rx.expected = 0;
     pending = transmitting = product = 0;
-    halt_level();expect_dp=delayed_off=0;strip_reset();
+    halt_level();expect_dp=delayed_off=priming=probe=0;strip_reset();
     target_ok = waiting_state = 0;
     announced = 0xff;
     want_query = watching = 0;
@@ -327,6 +327,11 @@ void mcu_poll(u8 network)
     } else if ((word & 0xffffff00u)==0xb6080000u) {
         u8 args[3]={(u8)word,0,0};
         printf("[LEVEL] SWS accepted=%d\r\n",bg_level_cmd(4,args,3));
+    } else if ((word&0xffffff00u)==0xb60b0000u) {
+        probe_minimum((u8)word,now);
+    } else if ((word&0xfffffffeu)==0xb60c0000u) {
+        preload=word&1;
+        printf("[FADE] preload enabled=%d\r\n",preload);
     } else if (word==0xb6300000u || word==0xb6300001u) {
         u8 args[4]={0,254,0,0};
         if (!(word&1)) {args[0]=250;args[1]=0;}

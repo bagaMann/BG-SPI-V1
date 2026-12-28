@@ -79,7 +79,44 @@ static void finish_fade(u8 id,u8 up) {
     }
     assert(!motion.active && !pending && !expect_dp && bg_onoff==up && writes>=3);
 }
+static void minimum_cycle(u8 id)
+{
+    u8 b=active_mode,start=bg_level;
+    step(220,0);
+    assert(!motion.active && start>1);
+    step(220,0xb60b0001);
+    assert(!probe && !expect_dp);
+    assert(bg_level_cmd(4,(const u8[]){1,0,0},3));step(220,0);echo_level(id);
+    assert(bg_level==1);
+    bg_fade_ds=30;
+    assert(bg_power(0) && !motion.duration && !bg_remaining);
+    step(25,0);assert(expect_dp==1 && tx[16]==0);echo_level(1);step(25,0);
+    assert(!motion.active && bg_onoff==0);
+    assert(bg_power(1));step(100,0);
+    assert(priming && expect_dp==id && !bg_onoff);
+    if (id==61) assert(!memcmp(tx+16,hsv,9));
+    if (id==3) step(351,0); /* missing preload ACK must not block ON */
+    else {echo_level(id);step(25,0);}
+    assert(!priming && expect_dp==1 && tx[16]==1);echo_level(1);step(25,0);
+    assert(!motion.active && bg_level==1 && bg_onoff==1);
+    step(200,0xb60b0001);
+    assert(probe==1 && expect_dp==id && tuya_u16(tx+(id==3?18:25))==1);
+    echo_level(id);assert(bg_level==1 && floor_dp[b]==1 && floor_dp[1-b]==10);
+    step(200,0xb60b0005);step(351,0);
+    assert(!probe && !expect_dp && floor_dp[b]==1);
+    step(200,0xb60b000a);echo_level(id);
+    assert(floor_dp[b]==10);
+    step(200,0xb60c0000);
+    assert(bg_power(0));step(80,0);echo_level(1);step(80,0);
+    assert(bg_power(1));step(80,0);assert(expect_dp==1 && !priming);
+    echo_level(1);step(80,0);step(100,0xb60c0001);
+    assert(bg_level_cmd(4,(u8[]){start,0,0},3));step(220,0);echo_level(id);
+    assert(bg_level==start && preload);
+    assert(ramp_time(2,1,3000)==80 && ramp_time(254,1,3000)==3000);
+    bg_fade_ds=5;
+}
 static void fade_cycle(u8 id) {
+    minimum_cycle(id);
     u8 start=bg_level, b=active_mode;
     assert(bg_power(0));finish_fade(id,0);
     assert(bg_level==1 && resume_level[b]==start);

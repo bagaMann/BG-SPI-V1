@@ -14,10 +14,14 @@ u16 bg_remaining, bg_mired = 0xffff;
 static u8 active_mode=255, bank[2]={255,255}, hsv[11], have_hsv;
 static u8 expect_dp, expect_len, expected[11];
 static u32 sent_at;
+/* Experimental per-mode minimum, only changed by an echoed SWS probe.
+ * Never infer a new floor from an unsolicited report. */
+static u8 floor_dp[2]={10,10}, probe, priming, preload=1;
+static u16 raw_level(u8 b,u8 v);
 static struct {
     u8 active, bank, power, setup, initial, target, started, off;
     u16 hue, sat, ct, ct_from;
-    u8 ct_started, restore_white, fade, reassert;
+    u8 ct_started, restore_white, fade, reassert, prepared;
     u32 ct_start, ct_ms;
     u32 start, duration;
 } motion;
@@ -33,8 +37,9 @@ static void refresh_level(void)
     bg_level = active_mode<2 ? bank[active_mode] : 255;
     bg_color_mode = active_mode==WHITE ? 2 : active_mode==COLOUR ? 0 : 255;
 }
-static u8 to_level(u16 v) { return 1+((u32)(v-10)*253+495)/990; }
+static u8 to_level(u16 v) { return v<=10 ? 1 : 1+((u32)(v-10)*253+495)/990; }
 static u16 to_dp(u8 v) { return 10+((u32)(v-1)*990+126)/253; }
+static u16 raw_level(u8 b,u8 v) {return v==1 ? floor_dp[b] : to_dp(v);}
 static u16 le16(const u8 *p) {return p[0] | ((u16)p[1]<<8);}
 static void be16(u8 *p,u16 v) {p[0]=v>>8;p[1]=v;}
 static void level_feedback(u8 cmd,u8 id,u8 type,const u8 *p,u16 len)
@@ -45,13 +50,13 @@ static void level_feedback(u8 cmd,u8 id,u8 type,const u8 *p,u16 len)
         if (motion.active && motion.bank!=active_mode && !motion.setup) halt_level();
     } else if ((id==3 || id==4) && type==2 && len==4 && !p[0] && !p[1]) {
         v=tuya_u16(p+2);
-        if (v>1000 || (id==3 && v<10)) return;
+        if (v>1000 || (id==3 && !v)) return;
         if (id==3) bank[WHITE]=to_level(v);
         else bg_mired=370-((u32)v*217+500)/1000;
     } else if (id==61 && !type && len==11 && !p[0] && p[1]==1 && !p[4]) {
         u16 h=tuya_u16(p+5),s=tuya_u16(p+7);
         v=tuya_u16(p+9);
-        if (h>360 || s>1000 || v<10 || v>1000) return;
+        if (h>360 || s>1000 || !v || v>1000) return;
         memcpy(hsv,p,11); have_hsv=1;
         bg_hue=((u32)h*254+180)/360;
         bg_sat=((u32)s*254+500)/1000;
@@ -63,6 +68,13 @@ static void level_feedback(u8 cmd,u8 id,u8 type,const u8 *p,u16 len)
     refresh_level();
     if (id!=1) printf("[LEVEL] mode=%d level=%d white=%d colour=%d\r\n",active_mode,bg_level,bank[0],bank[1]);
     if (expect_dp==id && len==expect_len && !memcmp(expected,p,len)) {
+        if (probe) {
+            floor_dp[id==61]=probe;
+            printf("[MIN] confirmed dp=%d raw=%d (RAM)\r\n",id,probe);
+            probe=0;
+        }
+        if (priming) printf("[FADE] preload confirmed dp=%d\r\n",id);
+        priming=0;
         fade_retry=fade_inflight=0;
         printf("[LEVEL] confirmed dp=%d via=%02x\r\n",id,cmd);
         expect_dp=0;
@@ -73,6 +85,7 @@ static void level_feedback(u8 cmd,u8 id,u8 type,const u8 *p,u16 len)
 
 static void plan(u8 b,u8 from,u8 target,u32 ms,u8 power)
 {
+    motion.prepared=0;
     motion.reassert=motion.fade=fade_retry=fade_inflight=0;
     motion.bank=b;motion.initial=from;motion.target=target;
     motion.ct_started=motion.restore_white=0;
@@ -82,6 +95,14 @@ static void plan(u8 b,u8 from,u8 target,u32 ms,u8 power)
     motion.power=power; motion.active=1;
     bg_remaining=(motion.duration+99)/100;
     want_query=0;
+}
+
+/* Limit low-end dwell to one UART tick per available ZCL step.
+ * Keep the configured duration for ordinary brightness ranges. */
+static u32 ramp_time(u8 from,u8 to,u32 ms)
+{
+    u32 cap=(from>to ? from-to : to-from)*FADE_TICK;
+    return ms<cap ? ms : cap;
 }
 
 /* The AT32 stores its last DP3/DP61 level. Fade down before DP1 off
@@ -106,6 +127,7 @@ static bool power_transition(u8 command,u32 ms)
         return bg_switch(1);
     }
     u8 target=on ? (resume_level[b] ? resume_level[b] : bank[b]) : 1;
+    ms=ramp_time(bank[b],target,ms);
     plan(b,bank[b],target,ms,on);
     motion.fade=1;
     motion.off=!on;
@@ -165,7 +187,7 @@ bool bg_color_cmd(u8 cmd,const u8 *p,u16 len)
     }
     if (ds && ds!=0xffff && ct!=from) ms=(u32)ds*100;
     u8 level=resume_level[b] ? resume_level[b] : (bank[b]==255 ? 64 : bank[b]);
-    u32 wake=(resume_level[b] && bg_onoff==0 && !ms) ? fade_time() : 0;
+    u32 wake=(resume_level[b] && bg_onoff==0 && !ms) ? ramp_time(1,level,fade_time()) : 0;
     resume_level[b]=0;
     plan(b,wake ? 1 : level,level,wake,1);
     motion.setup=1;
@@ -226,13 +248,15 @@ bool bg_level_cmd(u8 cmd,const u8 *p,u16 len)
         u16 ds=le16(p+n-2);
         ms=ds==0xffff ? 0 : (u32)ds*100;
     }
-    if (dst && with && !op && !ms && !bg_onoff && resume_level[b]) ms=fade_time();
+    bool wake=dst && with && !op && !ms && bg_onoff==0 && resume_level[b] && fade_time();
+    if (wake) ms=ramp_time(from,dst,fade_time());
     resume_level[b]=0;
     if (motion.active && motion.setup && dst>0) {
         motion.target=dst;motion.duration=from==255?0:ms;
         return true;
     }
     plan(b,from,dst?dst:1,ms,with && dst);
+    motion.fade=wake;
     motion.off=with && !dst;
     return true;
 }
@@ -248,8 +272,37 @@ static void level_write(u8 id,u8 type,const u8 *value,u8 len,u32 now)
     printf("[LEVEL] send dp=%d seq=%04x\r\n",id,pending_seq);
 }
 
+static void write_minimum(u8 b,u8 raw,u32 now)
+{
+    u8 data[11]={0};
+    if (b==COLOUR) memcpy(data,hsv,11);
+    be16(data+(b==COLOUR?9:2),raw);
+    level_write(b==COLOUR?61:3,b==COLOUR?0:2,data,b==COLOUR?11:4,now);
+}
+
+static void probe_minimum(u8 value,u32 now)
+{
+    if (!target_ok || !value || value>10 || active_mode>1 || bg_onoff!=1 ||
+        bg_level!=1 || (active_mode==COLOUR && !have_hsv) || motion.active ||
+        delayed_off || waiting_state || pending || expect_dp || transmitting) {
+        printf("[MIN] select level 1 with light ON and idle first\r\n");
+        return;
+    }
+    write_minimum(active_mode,value,now);
+    if (expect_dp) {
+        probe=value;
+        printf("[MIN] test mode=%d raw=%d\r\n",active_mode,value);
+    }
+}
+
 static void level_poll(u32 now)
 {
+    if (expect_dp && (priming || probe) && now-sent_at>=350u) {
+        if (pending==4) pending=0;
+        if (probe) printf("[MIN] no echo raw=%d, floor unchanged\r\n",probe);
+        if (priming) printf("[FADE] preload unconfirmed, fallback\r\n");
+        expect_dp=priming=probe=fade_inflight=0;
+    }
     if (expect_dp && now-sent_at>=(fade_inflight ? 350u : 1500u)) {
         if (fade_inflight && pending==4) pending=0;
         if (motion.fade && !fade_inflight) {
@@ -284,9 +337,20 @@ static void level_poll(u32 now)
     u8 b=motion.bank,one=1;
     if (motion.fade && !motion.started) {
         motion.initial=bank[b];
+        motion.duration=ramp_time(motion.initial,motion.target,motion.duration);
         if (motion.off && bg_onoff==0) {halt_level();return;}
     }
     if (motion.power && bg_onoff!=1) {
+        /* Re-send the selected HSV or white minimum before opening DP1.
+         * Do not change modes or send unknown colours while powered down. */
+        if (preload && motion.fade && !motion.prepared && bg_onoff==0 &&
+            active_mode==b && bank[b]==1 && (b==WHITE || have_hsv)) {
+            motion.prepared=1;
+            printf("[FADE] preload mode=%d raw=%d\r\n",b,floor_dp[b]);
+            write_minimum(b,floor_dp[b],now);
+            priming=expect_dp!=0;
+            return;
+        }
         motion.power=0;level_write(1,1,&one,1,now);return;
     }
     if (motion.setup && active_mode!=b) {
@@ -317,9 +381,16 @@ static void level_poll(u32 now)
     if (!end) {
         int diff=(int)motion.target-motion.initial;
         u32 delta=(elapsed*(u32)(diff<0?-diff:diff)+motion.duration/2)/motion.duration;
-        v=diff<0 ? motion.initial-delta : motion.initial+delta;
+        if (motion.fade) {
+            /* Mirror a quadratic ramp for OFF. Fixed point stays within u32. */
+            u32 t=diff<0 ? motion.duration-elapsed : elapsed;
+            u32 q=(t*512u)/motion.duration;
+            u32 d=((u32)(diff<0?-diff:diff)*q*q+131072u)>>18;
+            v=(diff<0 ? motion.target : motion.initial)+d;
+        } else v=diff<0 ? motion.initial-delta : motion.initial+delta;
         bg_remaining=(motion.duration-elapsed+99)/100;
-        if (v==bank[b] && !motion.setup) return;
+        if (motion.fade && motion.off && bank[b]==1 && !motion.reassert) end=1;
+        if (!end && v==bank[b] && !motion.setup) return;
     }
     if (end && motion.off && (bank[b]==1 || !motion.duration)) {
         if (motion.fade) {
@@ -335,14 +406,14 @@ static void level_poll(u32 now)
         halt_level();return;
     }
     if (b==WHITE) {
-        be16(buf+2,to_dp(v));level_write(3,2,buf,4,now);
+        be16(buf+2,raw_level(b,v));level_write(3,2,buf,4,now);
     } else {
         if (motion.setup) {
             buf[1]=1;buf[2]=1;buf[3]=0x14;
             be16(buf+5,motion.hue);be16(buf+7,motion.sat);
         } else if (have_hsv) memcpy(buf,hsv,11);
         else {halt_level();return;}
-        be16(buf+9,to_dp(v));level_write(61,0,buf,11,now);
+        be16(buf+9,raw_level(b,v));level_write(61,0,buf,11,now);
     }
     motion.reassert=0;
     motion.setup=0;
