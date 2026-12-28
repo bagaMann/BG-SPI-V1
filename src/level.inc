@@ -3,6 +3,11 @@
 #define WHITE 0
 #define COLOUR 1
 static u8 delayed_off;
+/* ZCL OnOffTransitionTime, tenths of a second. Only RAM, no flash writes. */
+u16 bg_fade_ds=5;
+#define FADE_TICK 80u
+static u8 resume_level[2],fade_retry,fade_inflight;
+static u32 fade_time(void) {return bg_fade_ds==0xffff ? 0 : (u32)bg_fade_ds*100u;}
 #define LEVEL_MS 200u
 u8 bg_level = 255, bg_hue = 255, bg_sat = 255, bg_color_mode = 255;
 u16 bg_remaining, bg_mired = 0xffff;
@@ -12,14 +17,14 @@ static u32 sent_at;
 static struct {
     u8 active, bank, power, setup, initial, target, started, off;
     u16 hue, sat, ct, ct_from;
-    u8 ct_started, restore_white;
+    u8 ct_started, restore_white, fade, reassert;
     u32 ct_start, ct_ms;
     u32 start, duration;
 } motion;
 
 static void halt_level(void)
 {
-    motion.active = 0;
+    motion.active = motion.fade = fade_retry = fade_inflight = 0;
     bg_remaining = 0;
 }
 
@@ -58,6 +63,7 @@ static void level_feedback(u8 cmd,u8 id,u8 type,const u8 *p,u16 len)
     refresh_level();
     if (id!=1) printf("[LEVEL] mode=%d level=%d white=%d colour=%d\r\n",active_mode,bg_level,bank[0],bank[1]);
     if (expect_dp==id && len==expect_len && !memcmp(expected,p,len)) {
+        fade_retry=fade_inflight=0;
         printf("[LEVEL] confirmed dp=%d via=%02x\r\n",id,cmd);
         expect_dp=0;
         if (pending==4) pending=0;
@@ -67,6 +73,7 @@ static void level_feedback(u8 cmd,u8 id,u8 type,const u8 *p,u16 len)
 
 static void plan(u8 b,u8 from,u8 target,u32 ms,u8 power)
 {
+    motion.reassert=motion.fade=fade_retry=fade_inflight=0;
     motion.bank=b;motion.initial=from;motion.target=target;
     motion.ct_started=motion.restore_white=0;
     motion.ct_ms=0;
@@ -76,6 +83,36 @@ static void plan(u8 b,u8 from,u8 target,u32 ms,u8 power)
     bg_remaining=(motion.duration+99)/100;
     want_query=0;
 }
+
+/* The AT32 stores its last DP3/DP61 level. Fade down before DP1 off
+ * so the next DP1 on starts near black, then restore the original target.
+ * A new command replaces the ramp, never queue a stale OFF behind an ON. */
+static bool power_transition(u8 command,u32 ms)
+{
+    u8 b=active_mode;
+    if (!target_ok || command>2 || delayed_off) return false;
+    if (b>1 || bank[b]==255 || (b==COLOUR && !have_hsv) ||
+        (bg_onoff>1 && !motion.fade) || waiting_state || uncertain)
+        return bg_switch(command);
+    u8 goal=motion.fade ? !motion.off : bg_onoff;
+    u8 on=command==2 ? !goal : command;
+    if (motion.fade && goal==on) return true;
+    if (!ms && !resume_level[b] && !motion.fade) return bg_switch(command);
+    if (!motion.fade && !motion.active && !expect_dp && bg_onoff==on && !resume_level[b])
+        return bg_switch(command);
+    if (!on && !resume_level[b]) resume_level[b]=bank[b];
+    if (on && !resume_level[b] && !bg_onoff && bank[b]>1) {
+        /* No preceding fade-down (e.g. power cycle): avoid an artificial dip. */
+        return bg_switch(1);
+    }
+    u8 target=on ? (resume_level[b] ? resume_level[b] : bank[b]) : 1;
+    plan(b,bank[b],target,ms,on);
+    motion.fade=1;
+    motion.off=!on;
+    printf("[FADE] on=%d mode=%d from=%d to=%d ms=%d\r\n",on,b,bank[b],target,ms);
+    return true;
+}
+bool bg_power(u8 command) {return power_transition(command,fade_time());}
 
 /* ZCL step/move limits are in mireds. Zero requests the physical limit. */
 static u16 bounded_ct(int value,u16 lo,u16 hi)
@@ -127,8 +164,10 @@ bool bg_color_cmd(u8 cmd,const u8 *p,u16 len)
         }
     }
     if (ds && ds!=0xffff && ct!=from) ms=(u32)ds*100;
-    u8 level=bank[b]==255 ? 64 : bank[b];
-    plan(b,level,level,0,1);
+    u8 level=resume_level[b] ? resume_level[b] : (bank[b]==255 ? 64 : bank[b]);
+    u32 wake=(resume_level[b] && bg_onoff==0 && !ms) ? fade_time() : 0;
+    resume_level[b]=0;
+    plan(b,wake ? 1 : level,level,wake,1);
     motion.setup=1;
     motion.restore_white=active_mode!=WHITE || bank[WHITE]==255;
     motion.ct=ct;
@@ -149,10 +188,13 @@ bool bg_level_cmd(u8 cmd,const u8 *p,u16 len)
     const u8 sizes[]={3,2,4,0};
     u8 op=cmd&3,with=cmd&4,n=sizes[op];
     if (len!=n && len!=n+2) return false;
-    if (op==3) {if (!(motion.setup && motion.bank==WHITE && motion.ct_ms)) halt_level();return true;}
+    if (op==3) {if (!motion.fade && !(motion.setup && motion.bank==WHITE && motion.ct_ms)) halt_level();return true;}
     if (!target_ok || delayed_off) return false;
     if (!with && bg_onoff==0 && !(len==n+2 && (p[n]&p[n+1]&1))) return true;
-    if (op==0 && !p[0] && with && (!le16(p+1) || active_mode>1 || bg_level==255)) return bg_switch(0);
+    if (op==0 && !p[0] && with) {
+        u16 ds=le16(p+1);
+        return power_transition(0,(!ds || ds==0xffff) ? fade_time() : (u32)ds*100);
+    }
     u8 b=motion.active && motion.setup ? motion.bank : active_mode;
     /* Missing boot report: explicit nonzero MoveToLevelWithOnOff starts
      * white. Do not overwrite a known scene, music or pending HS selection. */
@@ -184,6 +226,8 @@ bool bg_level_cmd(u8 cmd,const u8 *p,u16 len)
         u16 ds=le16(p+n-2);
         ms=ds==0xffff ? 0 : (u32)ds*100;
     }
+    if (dst && with && !op && !ms && !bg_onoff && resume_level[b]) ms=fade_time();
+    resume_level[b]=0;
     if (motion.active && motion.setup && dst>0) {
         motion.target=dst;motion.duration=from==255?0:ms;
         return true;
@@ -198,6 +242,7 @@ static void level_write(u8 id,u8 type,const u8 *value,u8 len,u32 now)
     u8 data[15]={id,type,0,len};
     memcpy(data+4,value,len);
     if (!start_frame(4,data,4+len,now)) {halt_level();return;}
+    fade_inflight=motion.fade;
     expect_dp=id;expect_len=len;sent_at=now;
     memcpy(expected,value,len);
     printf("[LEVEL] send dp=%d seq=%04x\r\n",id,pending_seq);
@@ -205,7 +250,26 @@ static void level_write(u8 id,u8 type,const u8 *value,u8 len,u32 now)
 
 static void level_poll(u32 now)
 {
-    if (expect_dp && now-sent_at>=1500) {
+    if (expect_dp && now-sent_at>=(fade_inflight ? 350u : 1500u)) {
+        if (fade_inflight && pending==4) pending=0;
+        if (motion.fade && !fade_inflight) {
+            /* Superseded command timed out. Reassert requested power. */
+            if (expect_dp==1) bg_onoff=255;
+            if (expect_dp==3 || expect_dp==61) motion.reassert=1;
+            expect_dp=0;
+            return;
+        }
+        if (fade_inflight && !fade_retry && !transmitting && !pending && target_ok &&
+            (expect_dp==1 || expect_dp==3 || expect_dp==61)) {
+            u8 copy[11],id=expect_dp;
+            memcpy(copy,expected,expect_len);
+            fade_retry=1;expect_dp=0;
+            printf("[FADE] retry dp=%d\r\n",id);
+            level_write(id,id==1?1:id==3?2:0,copy,expect_len,now);
+            return;
+        }
+        if (motion.fade && motion.off && expect_dp!=1) delayed_off=1;
+        if (motion.fade && expect_dp==1) uncertain=1;
         printf("[LEVEL] no matching dp=%d\r\n",expect_dp);
         if (expect_dp!=53 && expect_dp!=101 && expect_dp!=102) halt_level();
         expect_dp=0;
@@ -216,8 +280,12 @@ static void level_poll(u32 now)
         bg_switch(0);
         return;
     }
-    if (!motion.active || !target_ok || pending || transmitting || expect_dp || now-tx_start<LEVEL_MS) return;
+    if (!motion.active || !target_ok || pending || transmitting || expect_dp || now-tx_start<(motion.fade?FADE_TICK:LEVEL_MS)) return;
     u8 b=motion.bank,one=1;
+    if (motion.fade && !motion.started) {
+        motion.initial=bank[b];
+        if (motion.off && bg_onoff==0) {halt_level();return;}
+    }
     if (motion.power && bg_onoff!=1) {
         motion.power=0;level_write(1,1,&one,1,now);return;
     }
@@ -225,6 +293,7 @@ static void level_poll(u32 now)
         level_write(2,4,&b,1,now);return;
     }
     if (active_mode!=b) {halt_level();return;}
+    if (motion.fade && motion.off && bg_onoff==0) {halt_level();return;}
     u8 buf[11]={0};
     if (motion.setup && b==WHITE) {
         if (!motion.ct_started) {motion.ct_start=now;motion.ct_started=1;}
@@ -253,9 +322,15 @@ static void level_poll(u32 now)
         if (v==bank[b] && !motion.setup) return;
     }
     if (end && motion.off && (bank[b]==1 || !motion.duration)) {
+        if (motion.fade) {
+            if (bg_onoff==0) {halt_level();return;}
+            u8 zero=0;
+            level_write(1,1,&zero,1,now);return;
+        }
         halt_level();bg_switch(0);return;
     }
-    if (end && !motion.setup && v==bank[b]) {
+    if (end && !motion.setup && !motion.reassert && v==bank[b]) {
+        if (motion.fade) resume_level[b]=0;
         printf("[LEVEL] unchanged current=%d target=%d\r\n",bank[b],v);
         halt_level();return;
     }
@@ -269,6 +344,7 @@ static void level_poll(u32 now)
         else {halt_level();return;}
         be16(buf+9,to_dp(v));level_write(61,0,buf,11,now);
     }
+    motion.reassert=0;
     motion.setup=0;
-    if (end && !motion.off) halt_level();
+    if (end && !motion.off && !motion.fade) halt_level();
 }

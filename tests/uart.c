@@ -61,6 +61,36 @@ static void echo_level(u8 id) {
     assert(!expect_dp && (!pending || tx[12]==1));
 }
 
+static void finish_fade(u8 id,u8 up) {
+    u8 before=bg_level;
+    int writes=0;
+    for(int i=0;i<32 && (motion.active || expect_dp);i++){
+        step(40,0);
+        if (!expect_dp) continue;
+        if (expect_dp==1) {
+            assert(tx[16]==up && bg_level==1);
+            echo_level(1);
+        } else {
+            assert(expect_dp==id);
+            echo_level(id);
+            assert(up ? bg_level>=before : bg_level<=before);
+            before=bg_level;writes++;
+        }
+    }
+    assert(!motion.active && !pending && !expect_dp && bg_onoff==up && writes>=3);
+}
+static void fade_cycle(u8 id) {
+    u8 start=bg_level, b=active_mode;
+    assert(bg_power(0));finish_fade(id,0);
+    assert(bg_level==1 && resume_level[b]==start);
+    assert(bg_power(1));finish_fade(id,1);
+    assert(bg_level==start && !resume_level[b]);
+    assert(bg_power(2));step(100,0);step(100,0);
+    assert(expect_dp==id);
+    step(351,0);assert(fade_retry && expect_dp==id);echo_level(id);
+    assert(bg_power(2));finish_fade(id,1);
+    assert(bg_level==start);
+}
 static void test_levels(void) {
     const u8 half[]={127,0,0}, ct[]={250,0,0,0}, red[]={0,254,0,0};
     const u8 full[]={254,10,0}, down[]={1,50}, up[]={0,20,0,0}, zero[]={0,0,0};
@@ -117,6 +147,7 @@ static void test_levels(void) {
     echo_level(61);
     assert(bg_level==64 && bg_color_mode==0 && bg_hue==0 && bg_sat==254);
     u8 old[9];memcpy(old,hsv,9);
+    fade_cycle(61);assert(!memcmp(hsv,old,9));
     assert(bg_level_cmd(0,full,3)); step(140,0);
     for(int i=0;i<5;i++){step(i?140:200,0);echo_level(61);assert(!memcmp(hsv,old,9));}
     assert(bg_level==254 && !bg_remaining && !motion.active);
@@ -131,6 +162,24 @@ static void test_levels(void) {
     assert(bg_level_cmd(6,up,4)); step(140,0);
     assert(expect_dp==3 && !bg_switch(1)); step(1600,0);
     assert(!expect_dp && !motion.active && bg_level==117);
+    fade_cycle(3);
+    /* Lost DP1 OFF: retry once, then honour an immediate ON instead of
+     * replaying the old request after its acknowledgement. */
+    assert(bg_level_cmd(4,zero,3));
+    step(100,0);step(510,0);echo_level(3);
+    step(40,0);assert(expect_dp==1 && tx[16]==0);
+    step(351,0);assert(fade_retry && expect_dp==1 && tx[16]==0);
+    assert(bg_power(1));
+    echo_level(1);finish_fade(3,1);assert(bg_level==117);
+    /* Reverse while an unacknowledged dim command is in flight. */
+    assert(bg_power(0));step(100,0);step(100,0);
+    assert(expect_dp==3 && bg_power(1));
+    u32 before_timeout=sent;
+    step(1600,0);assert(sent==before_timeout && !expect_dp);
+    step(100,0);step(510,0);
+    assert(expect_dp==3 && tuya_u16(tx+18)==to_dp(117));echo_level(3);step(40,0);
+    assert(!motion.active && bg_onoff==1 && bg_level==117);
+    bg_fade_ds=0;
     assert(bg_level_cmd(4,zero,3));step(210,0);
     assert(pending==4 && tx[12]==1 && tx[16]==0);
     step(4200,0);

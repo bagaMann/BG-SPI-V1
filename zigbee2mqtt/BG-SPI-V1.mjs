@@ -1,4 +1,4 @@
-// BG-SPI-V1 1.0.09. One light. No optimistic state from a successful UART write.
+// BG-SPI-V1 1.0.10. One light. No optimistic state from a successful UART write.
 const on = 'genOnOff', level = 'genLevelCtrl', color = 'lightingColorCtrl';
 const type = ['attributeReport','readResponse'];
 const valid = (v, min, max) => Number.isInteger(v) && v >= min && v <= max;
@@ -54,7 +54,8 @@ export default {
         {...numeric('color_temp',153,370),unit:'mired',value_step:1,
             presets:[2700,3000,4000,5000,6500].map(k=>({name:k+'K',value:Math.round(1000000/k),description:k+' K'}))},
         {type:'composite',name:'color_hs',property:'color',access:7,features:[numeric('hue',0,360),numeric('saturation',0,100)]},
-    ]},...stripExposes],
+    ]},...stripExposes,{...numeric('on_off_transition_time',0,5),value_step:0.1,unit:'s',
+        description:'On/off fade in seconds. Zero disables it. Resets to 0.5 s on restart.'}],
     fromZigbee: [{
         cluster:on,type,
         convert: (_model,msg) => {
@@ -68,9 +69,12 @@ export default {
     },{
         cluster:level,type,
         convert: (_model,msg,_publish,_options,meta) => {
+            const ds=msg.data.onOffTransitionTime;
+            const extra=valid(ds,0,50)?{on_off_transition_time:ds/10}:{};
             const v=msg.data.currentLevel;
-            if (meta?.state?.state==='OFF') return {brightness:0};
-            if (valid(v,1,254)) return {brightness:v};
+            if (!valid(v,1,254)) return Object.keys(extra).length?extra:undefined;
+            if (meta?.state?.state==='OFF') return {...extra,brightness:0};
+            return {...extra,brightness:v};
         },
     },{
         cluster:color,type,
@@ -122,7 +126,17 @@ export default {
         convertGet: async (entity,key) => {
             if (attributes[key]) await entity.read(...attributes[key]);
         },
-    },...stripConverters],
+    },...stripConverters,{
+        key:['on_off_transition_time'],
+        convertGet:async entity=>{await entity.read(level,['onOffTransitionTime']);},
+        convertSet:async (entity,key,input)=>{
+            const ds=Math.round(number(input,0,5)*10);
+            await entity.write(level,{onOffTransitionTime:ds});
+            const data=await entity.read(level,['onOffTransitionTime']);
+            if (data?.onOffTransitionTime!==ds) throw new Error('Transition time readback failed');
+            return {state:{on_off_transition_time:ds/10}};
+        },
+    }],
     configure: async (device,coordinatorEndpoint) => {
         const ep=device.getEndpoint(1);
         for (const [cluster,names] of [[on,['onOff']],[level,['currentLevel']],[color,['colorMode','colorTemperature','currentHue','currentSaturation']]]) {
@@ -132,5 +146,6 @@ export default {
             await ep.read(cluster,names);
         }
         await ep.read(color,stripIds);
+        await ep.read(level,['onOffTransitionTime']);
     },
 };

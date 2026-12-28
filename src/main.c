@@ -17,7 +17,7 @@ static u8 zcl_version = 3;
 static u8 application_version = APP_RELEASE;
 static u8 manufacturer[] = {8, 'b','a','g','a','M','a','n','n'};
 static u8 model[] = {9, 'B','G','-','S','P','I','-','V','1'};
-static u8 build_id[] = {6, '1','.','0','.','0','9'};
+static u8 build_id[] = {6, '1','.','0','.','1','0'};
 static u8 power_source = 1;
 static u16 basic_revision = 1;
 static u16 identify_revision = 1;
@@ -68,7 +68,7 @@ static status_t switch_command(zclIncoming_t *m)
     if (m->hdr.frmCtrl.bf.dir != ZCL_FRAME_CLIENT_SERVER_DIR || cmd > ZCL_CMD_ONOFF_TOGGLE || m->dataLen)
         return ZCL_STA_UNSUP_CLUSTER_COMMAND;
     printf("[LIGHT] ZCL cmd=%02x src=%04x seq=%d\r\n",cmd,m->msg->indInfo.src_short_addr,m->hdr.seqNum);
-    return bg_switch(cmd) ? ZCL_STA_SUCCESS : ZCL_STA_FAILURE;
+    return bg_power(cmd) ? ZCL_STA_SUCCESS : ZCL_STA_FAILURE;
 }
 
 static status_t switch_register(u8 ep,u16 manufacturer_code,u8 count,const zclAttrInfo_t attrs[],cluster_forAppCb_t cb)
@@ -82,6 +82,7 @@ static status_t switch_register(u8 ep,u16 manufacturer_code,u8 count,const zclAt
 static u8 low=1,high=254,options=0;
 static u16 min_ct=153,max_ct=370,capabilities=0x11,revision=1;
 static const zclAttrInfo_t levels[]={
+    {0x0010,ZCL_DATA_TYPE_UINT16,READ|ACCESS_CONTROL_WRITE,(u8 *)&bg_fade_ds},
     {0,ZCL_DATA_TYPE_UINT8,RR,&bg_level},
     {1,ZCL_DATA_TYPE_UINT16,READ,(u8 *)&bg_remaining},
     {2,ZCL_DATA_TYPE_UINT8,READ,&low},
@@ -236,7 +237,7 @@ int main(void)
     drv_platform_init();
     os_init(false);
     bg_log_init();
-    printf("[BOOT] BG-SPI-V1 1.0.09 router ZT2S\r\n");
+    printf("[BOOT] BG-SPI-V1 1.0.10 router ZT2S\r\n");
     mcu_init();
 
     zb_init();

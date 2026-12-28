@@ -8,6 +8,8 @@ void mcu_poll(u8 network_state);
 u32 bg_log_drops(void);
 
 extern u8 bg_onoff;
+extern u16 bg_fade_ds;
+bool bg_power(u8 command);
 bool bg_switch(u8 command);
 
 extern u8 bg_level, bg_hue, bg_sat, bg_color_mode;

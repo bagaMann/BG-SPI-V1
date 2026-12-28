@@ -59,3 +59,12 @@ for(const [name,id,input,value,bad] of [
     assert.deepEqual(await conv.convertSet(mock,name,input),{state:{[name]:input}});
 }
 await assert.rejects(def.toZigbee[1].convertSet({write:()=>{},read:()=>({0xf102:255})},'chip_type','WS2811'),/No matching/);
+const fade=def.toZigbee.find(c=>c.key.includes('on_off_transition_time'));
+let stored;
+const endpoint={write:(cluster,p)=>{assert.equal(cluster,'genLevelCtrl');stored=p;},read:()=>stored};
+for(const value of [0,0.5,1.2,5]) {
+    await fade.convertSet(endpoint,'on_off_transition_time',value);
+    assert.deepEqual(stored,{onOffTransitionTime:value*10});
+    assert.deepEqual(def.fromZigbee[1].convert(null,{data:stored}),{on_off_transition_time:value});
+}
+await assert.rejects(fade.convertSet(endpoint,'on_off_transition_time',6));
