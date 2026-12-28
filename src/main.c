@@ -17,7 +17,7 @@ static u8 zcl_version = 3;
 static u8 application_version = APP_RELEASE;
 static u8 manufacturer[] = {8, 'b','a','g','a','M','a','n','n'};
 static u8 model[] = {9, 'B','G','-','S','P','I','-','V','1'};
-static u8 build_id[] = {6, '1','.','0','.','0','8'};
+static u8 build_id[] = {6, '1','.','0','.','0','9'};
 static u8 power_source = 1;
 static u16 basic_revision = 1;
 static u16 identify_revision = 1;
@@ -90,6 +90,9 @@ static const zclAttrInfo_t levels[]={
     {0xfffd,ZCL_DATA_TYPE_UINT16,READ,(u8 *)&revision},
 };
 static const zclAttrInfo_t colors[]={
+    {0xf101,ZCL_DATA_TYPE_ENUM8,READ|ACCESS_CONTROL_WRITE,&bg_order},
+    {0xf102,ZCL_DATA_TYPE_ENUM8,READ|ACCESS_CONTROL_WRITE,&bg_chip},
+    {0xf103,ZCL_DATA_TYPE_UINT16,READ|ACCESS_CONTROL_WRITE,(u8 *)&bg_pixels},
     {0,ZCL_DATA_TYPE_UINT8,RR,&bg_hue},
     {1,ZCL_DATA_TYPE_UINT8,RR,&bg_sat},
     {7,ZCL_DATA_TYPE_UINT16,RR,(u8 *)&bg_mired},
@@ -233,7 +236,7 @@ int main(void)
     drv_platform_init();
     os_init(false);
     bg_log_init();
-    printf("[BOOT] BG-SPI-V1 1.0.08 router ZT2S\r\n");
+    printf("[BOOT] BG-SPI-V1 1.0.09 router ZT2S\r\n");
     mcu_init();
 
     zb_init();

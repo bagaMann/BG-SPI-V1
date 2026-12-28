@@ -12,6 +12,10 @@ void zcl_cmdHandler(void *);
 sys_diagnostics_t g_sysDiags;
 u32 drv_u32Rand(void) {return 1;}
 static void hook(zclIncoming_t *cmd);
+u8 bg_strip_write(u16 attr,const u8 *p,bool apply) {
+    CHECK(attr==0xf103 && p[0]==60 && !p[1] && apply);
+    return 0;
+}
 static unsigned int held, sent, hooks, peak;
 static u8 pool[32][512], used[32];
 static u8 expected;
@@ -75,5 +79,11 @@ int main(void) {
         }
     }
     CHECK(hooks==20000 && sent==30000);
-    printf("ZCL: 40000 frames, %u replies, held=%u, peak=%u\n",sent,held,peak);
+    static u16 pixels=0xffff;
+    static const zclAttrInfo_t strip[]={{0xf103,ZCL_DATA_TYPE_UINT16,READ|ACCESS_CONTROL_WRITE,(u8 *)&pixels}};
+    CHECK(!zcl_registerCluster(1,0x300,0,1,strip,NULL,NULL));
+    const u8 set_pixels[]={0x10,3,2,3,0xf1,0x21,60,0};
+    packet(0x300,set_pixels,sizeof set_pixels,4);
+    CHECK(!held && pixels==0xffff && hooks==20001);
+    printf("ZCL: 40001 frames, %u replies, held=%u, peak=%u\n",sent,held,peak);
 }

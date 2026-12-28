@@ -1,4 +1,4 @@
-// BG-SPI-V1 1.0.08. One light. No optimistic state from a successful UART write.
+// BG-SPI-V1 1.0.09. One light. No optimistic state from a successful UART write.
 const on = 'genOnOff', level = 'genLevelCtrl', color = 'lightingColorCtrl';
 const type = ['attributeReport','readResponse'];
 const valid = (v, min, max) => Number.isInteger(v) && v >= min && v <= max;
@@ -11,6 +11,36 @@ const attributes = {
     state:[on,['onOff']], brightness:[level,['currentLevel']],
     color:[color,['currentHue','currentSaturation','colorMode']], color_temp:[color,['colorTemperature','colorMode']],
 };
+// Gledopto GL-SPI-206P gt5al3bl. Values are wire indices, never sort.
+const strip = {
+    chip_type:{id:0xf102,values:['WS2801','LPD6803','LPD8803','WS2811','TM1814B','TM1934A','SK6812','SK9822','UCS8904B','WS2805'],
+        description:'SPI chip. For WS2812B try the WS2811 profile (no separate MCU code).'},
+    light_bead_sequence:{id:0xf101,values:['RGB','RBG','GRB','GBR','BRG','BGR','RGBW','RBGW','GRBW','GBRW','BRGW','BGRW','WRGB','WRBG','WGRB','WGBR','WBRG','WBGR'],
+        description:'Channel order. Choose a three-letter order for WS2811 and WS2812B.'},
+    lightpixel_number_set:{id:0xf103,description:'Addressable pixels (ICs), including grouped LEDs as one pixel per IC.'},
+};
+const stripIds=Object.values(strip).map(s=>s.id);
+const stripExposes=Object.entries(strip).map(([name,s])=>({
+    ...(s.values ? {name,property:name,access:7,type:'enum',values:s.values} :
+        {...numeric(name,10,1000),value_step:1,unit:'px'}),description:s.description,
+}));
+const stripConverters=Object.entries(strip).map(([name,s])=>({
+    key:[name],
+    convertGet:async entity=>{await entity.read(color,[s.id]);},
+    convertSet:async (entity,key,input)=>{
+        if (typeof entity.read!=='function' || entity.members) throw new Error('Configure one strip at a time');
+        const value=s.values ? s.values.indexOf(input) : input;
+        if (!(s.values ? valid(value,0,s.values.length-1) : valid(value,10,1000))) throw new Error('Invalid '+name);
+        await entity.write(color,{[s.id]:{value,type:s.values?0x30:0x21}});
+        // A ZCL write only queues transmission. Publish only MCU-confirmed data.
+        for (const ms of [320,480,1000]) {
+            await new Promise(resolve=>setTimeout(resolve,ms));
+            const data=await entity.read(color,[s.id]);
+            if (data?.[s.id]===value) return {state:{[name]:input}};
+        }
+        throw new Error('No matching AT32 report for '+name+'. Check SWS [STRIP] before retrying.');
+    },
+}));
 export default {
     zigbeeModel: ['BG-SPI-V1'],
     model: 'BG-SPI-V1',
@@ -24,7 +54,7 @@ export default {
         {...numeric('color_temp',153,370),unit:'mired',value_step:1,
             presets:[2700,3000,4000,5000,6500].map(k=>({name:k+'K',value:Math.round(1000000/k),description:k+' K'}))},
         {type:'composite',name:'color_hs',property:'color',access:7,features:[numeric('hue',0,360),numeric('saturation',0,100)]},
-    ]}],
+    ]},...stripExposes],
     fromZigbee: [{
         cluster:on,type,
         convert: (_model,msg) => {
@@ -46,6 +76,11 @@ export default {
         cluster:color,type,
         convert: (_model,{data},_publish,_options,meta) => {
             const result={};
+            for (const [name,s] of Object.entries(strip)) {
+                const v=data[s.id];
+                if (s.values ? valid(v,0,s.values.length-1) : valid(v,10,1000))
+                    result[name]=s.values?s.values[v]:v;
+            }
             if (data.colorMode===0 || data.colorMode===2) result.color_mode=data.colorMode===0?'hs':'color_temp';
             if (valid(data.colorTemperature,153,370)) result.color_temp=data.colorTemperature;
             const prev=meta?.state?.color ?? {};
@@ -87,7 +122,7 @@ export default {
         convertGet: async (entity,key) => {
             if (attributes[key]) await entity.read(...attributes[key]);
         },
-    }],
+    },...stripConverters],
     configure: async (device,coordinatorEndpoint) => {
         const ep=device.getEndpoint(1);
         for (const [cluster,names] of [[on,['onOff']],[level,['currentLevel']],[color,['colorMode','colorTemperature','currentHue','currentSaturation']]]) {
@@ -96,5 +131,6 @@ export default {
             await ep.configureReporting(cluster,entries);
             await ep.read(cluster,names);
         }
+        await ep.read(color,stripIds);
     },
 };

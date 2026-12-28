@@ -46,6 +46,21 @@ python3 "$root/tests/test_zcl_cleanup.py" "$zcl_source"
 # The SDK owns attrCmd even when the application has no foundation callback.
 python3 "$root/tools/patch_zcl_cleanup.py" "$zcl_source"
 python3 "$root/tools/patch_reporting_parser.py" "$zcl_source"
+# Route only strip writes through the MCU queue. Do not copy unconfirmed
+# values to the readable attributes. Keep SDK validation and response handling.
+python3 - "$zcl_source" <<'PYHOOK'
+import sys
+from pathlib import Path
+p=Path(sys.argv[1])
+s=p.read_text()
+needle="    if (enable) {\n        return zcl_setAttrVal(endpoint, clusterId, pWriteRec->attrID, pWriteRec->attrData);"
+assert s.count(needle)==1
+p.write_text(s.replace(needle,"""    if (endpoint==1 && clusterId==0x0300 && pWriteRec->attrID>=0xf101 && pWriteRec->attrID<=0xf103) {
+        extern u8 bg_strip_write(u16,const u8 *,bool);
+        return bg_strip_write(pWriteRec->attrID,pWriteRec->attrData,enable);
+    }
+""" + needle))
+PYHOOK
 bash "$root/tests/run.sh" "$root"
 sws_address=0084ff00
 command_address=0084fefc
@@ -73,6 +88,6 @@ if grep -Eq ' (drv_uart_tx_start|malloc|calloc|realloc)$' <<< "$symbols"; then
     exit 1
 fi
 mkdir -p "$root/bin"
-cp out/BG-SPI-V1.bin "$root/bin/BG-SPI-V1_1.0.08.bin"
-chmod 644 "$root/bin/BG-SPI-V1_1.0.08.bin"
-python3 "$root/tools/pack.py" "$root/bin/BG-SPI-V1_1.0.08.bin"
+cp out/BG-SPI-V1.bin "$root/bin/BG-SPI-V1_1.0.09.bin"
+chmod 644 "$root/bin/BG-SPI-V1_1.0.09.bin"
+python3 "$root/tools/pack.py" "$root/bin/BG-SPI-V1_1.0.09.bin"

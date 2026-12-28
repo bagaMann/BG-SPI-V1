@@ -42,3 +42,20 @@ for(const {value} of presets('color_temp')){
 assert.deepEqual(read(0),{state:'OFF',brightness:0});
 assert.deepEqual(def.fromZigbee[1].convert(null,{data:{currentLevel:191}},null,null,{state:{state:'OFF'}}),{brightness:0});
 assert.deepEqual(def.fromZigbee[0].convert(null,{data:{onOff:1},endpoint:{getClusterAttributeValue:()=>191}}),{state:'ON',brightness:191});
+const stripRead=data=>def.fromZigbee[2].convert(null,{data});
+assert.deepEqual(stripRead({0xf101:0,0xf102:3,0xf103:60}),{chip_type:'WS2811',light_bead_sequence:'RGB',lightpixel_number_set:60});
+assert.equal(stripRead({0xf101:255,0xf102:255,0xf103:65535}),undefined);
+assert.deepEqual(stripRead({0xf101:17,0xf102:9,0xf103:1000}),{chip_type:'WS2805',light_bead_sequence:'WBGR',lightpixel_number_set:1000});
+for(const [name,id,input,value,bad] of [
+    ['chip_type',0xf102,'WS2811',3,'WS2812B'],
+    ['light_bead_sequence',0xf101,'GRB',2,'XYZ'],
+    ['lightpixel_number_set',0xf103,60,60,9],
+]){
+    const conv=def.toZigbee.find(c=>c.key.includes(name));
+    const mock={write:(cluster,p)=>{assert.equal(cluster,'lightingColorCtrl');assert.deepEqual(p,{[id]:{value,type:id===0xf103?33:48}});},
+        read:(cluster,ids)=>{assert.deepEqual(ids,[id]);return {[id]:value};}};
+    await assert.rejects(conv.convertSet(mock,name,bad),/Invalid/);
+    await conv.convertGet(mock,name);
+    assert.deepEqual(await conv.convertSet(mock,name,input),{state:{[name]:input}});
+}
+await assert.rejects(def.toZigbee[1].convertSet({write:()=>{},read:()=>({0xf102:255})},'chip_type','WS2811'),/No matching/);

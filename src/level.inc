@@ -51,6 +51,9 @@ static void level_feedback(u8 cmd,u8 id,u8 type,const u8 *p,u16 len)
         bg_hue=((u32)h*254+180)/360;
         bg_sat=((u32)s*254+500)/1000;
         bank[COLOUR]=to_level(v);
+    } else if (id==53 || id==101 || id==102) {
+        if (type!=(id==53 ? 2 : 4)) return;
+        strip_feedback(id,type,p,len);
     } else if (!(id==1 && type==1 && len==1 && p[0]<=1)) return;
     refresh_level();
     if (id!=1) printf("[LEVEL] mode=%d level=%d white=%d colour=%d\r\n",active_mode,bg_level,bank[0],bank[1]);
@@ -204,7 +207,8 @@ static void level_poll(u32 now)
 {
     if (expect_dp && now-sent_at>=1500) {
         printf("[LEVEL] no matching dp=%d\r\n",expect_dp);
-        expect_dp=0;halt_level();
+        if (expect_dp!=53 && expect_dp!=101 && expect_dp!=102) halt_level();
+        expect_dp=0;
         bg_sws_result=0xe3040000u|pending_seq;
     }
     if (delayed_off && !transmitting && !pending && !expect_dp) {

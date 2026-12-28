@@ -26,7 +26,9 @@ static u8 automatic, attempts, last_network, announced, want_query;
 static u8 watching, query_id, got_ack, got_report;
 
 static bool start_frame(u8 cmd,const u8 *data,u8 len,u32 now);
+static void strip_feedback(u8 id,u8 type,const u8 *p,u16 len);
 #include "level.inc"
+#include "strip.inc"
 
 static void rx_irq(void)
 {
@@ -65,7 +67,7 @@ static void configure(u8 m)
     head = tail = 0;
     rx_dma[0] = rx.used = rx.expected = 0;
     pending = transmitting = product = 0;
-    halt_level();expect_dp=delayed_off=0;
+    halt_level();expect_dp=delayed_off=0;strip_reset();
     target_ok = waiting_state = 0;
     announced = 0xff;
     want_query = watching = 0;
@@ -299,6 +301,7 @@ void mcu_poll(u8 network)
     }
     if ((word >> 24) != 0xb6) {
         level_poll(now);
+        strip_poll(now);
         if (expect_dp || motion.active) return;
         if (!automatic || pending || transmitting || (int32_t)(now-auto_due)<0) return;
         if (!product || announced != network) {
